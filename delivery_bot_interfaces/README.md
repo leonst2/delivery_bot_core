@@ -29,7 +29,7 @@ Units are SI. Frames are stated where a message has its own frame rule.
 | Action | Goal | Result | Feedback |
 | --- | --- | --- | --- |
 | `NavigateToGoal` | `goal`, `goal_tolerance` (m) | `success`, `error_code`, `message`, `steps`, `replans`, `yields` | `state`, `distance_remaining` (m) |
-| `PlanPath` | `start` (empty frame = current pose), `goal`, `time_limit` (s) | `path`, `cost`, `planning_time` (s), `error_code` | `expanded_nodes` |
+| `PlanPath` | `start` (empty frame = current pose), `goal`, `time_limit` (s) | `path`, `cost`, `planning_time` (s), `length` (m), `max_curvature` (1/m), `min_clearance` (m), `error_code` | `expanded_nodes` |
 | `ExecuteStep` | `path`, `step_size` (m), `max_speed` (m/s) | `success`, `distance_travelled` (m), `final_cross_track_error` (m), `error_code` | `distance_travelled` (m) |
 
 Each action's result defines its `ERROR_` constants, with `ERROR_NONE=0` for success.

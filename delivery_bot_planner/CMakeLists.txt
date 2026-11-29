@@ -7,6 +7,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 find_package(ament_cmake REQUIRED)
+find_package(ament_cmake_python REQUIRED)
 find_package(Eigen3 REQUIRED NO_MODULE)
 find_package(delivery_bot_geometry REQUIRED)
 find_package(delivery_bot_collision REQUIRED)
@@ -29,6 +30,9 @@ add_library(planner_core SHARED
   src/hybrid_astar.cpp
   src/replan.cpp
   src/planar_tf.cpp
+  src/resample.cpp
+  src/path_metrics.cpp
+  src/smoothing.cpp
 )
 target_include_directories(planner_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -66,6 +70,9 @@ install(TARGETS planner_core planner_node
 )
 install(TARGETS planner DESTINATION lib/${PROJECT_NAME})
 
+# Step segmentation for the Python executive (delivery_bot_core#21): delivery_bot_planner.steps.
+ament_python_install_package(${PROJECT_NAME})
+
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
 
@@ -74,6 +81,9 @@ if(BUILD_TESTING)
     test/test_hybrid_astar.cpp
     test/test_replan.cpp
     test/test_planar_tf.cpp
+    test/test_resample.cpp
+    test/test_path_metrics.cpp
+    test/test_smoothing.cpp
     test/test_benchmark.cpp
     TIMEOUT 300
   )
@@ -83,6 +93,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_planner_node test/test_planner_node.cpp TIMEOUT 120)
   target_link_libraries(test_planner_node planner_node)
   target_compile_options(test_planner_node PRIVATE ${DELIVERY_BOT_PLANNER_FLAGS})
+
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_steps test/test_steps.py)
 endif()
 
 ament_package()

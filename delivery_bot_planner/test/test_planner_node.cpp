@@ -158,13 +158,22 @@ TEST_F(PlannerNodeTest, PlansAndPublishes)
   EXPECT_NEAR(poses.front().pose.position.x, 3.0, 1e-9);
   EXPECT_NEAR(poses.back().pose.position.x, 15.0, 0.2);
   EXPECT_NEAR(poses.back().pose.position.y, 14.0, 0.2);
-  // Sampled at path_resolution (0.05 m).
+  // Resampled uniformly at path_resolution (0.05 m): the steps are equal (up to the chord of an arc) except at a cusp,
+  // where the pose repeats.
+  double path_length = 0.0;
   for (std::size_t i = 1; i < poses.size(); ++i) {
     const double ds = std::hypot(
       poses[i].pose.position.x - poses[i - 1].pose.position.x, poses[i].pose.position.y - poses[i - 1].pose.position.y);
     EXPECT_LE(ds, 0.05 + 1e-9);
+    EXPECT_TRUE(ds < 1e-12 || ds > 0.025) << i;
+    path_length += ds;
   }
   EXPECT_GT(result.result->cost, 0.0F);
+  // The metrics describe the returned path.
+  EXPECT_NEAR(result.result->length, path_length, 0.01);
+  EXPECT_GT(result.result->max_curvature, 0.0F);  // the goal is to the side and turned
+  EXPECT_LE(result.result->max_curvature, 1.0F / 1.25F + 1e-6F);
+  EXPECT_GT(result.result->min_clearance, 0.0F);
   for (int i = 0; i < 40 && plans_received_ == 0; ++i) {
     std::this_thread::sleep_for(50ms);
   }

@@ -1,14 +1,14 @@
 # delivery_bot_planner
 
-Hybrid-A* path planner for the Ackermann robot (PlanPath action). Path smoothing, resampling and step segmentation
-(#18) will live here too and are not implemented yet.
+Hybrid-A* path planner for the Ackermann robot (PlanPath action), with path smoothing, uniform resampling, path
+metrics and the step segmentation the executive uses (Python module `delivery_bot_planner.steps`).
 
 | | |
 | --- | --- |
-| Cards | [delivery_bot_core#17](https://github.com/leonst2/delivery_bot_core/issues/17) (planner, done), [delivery_bot_core#18](https://github.com/leonst2/delivery_bot_core/issues/18) (post-processing, open) |
-| Language | C++ (rclcpp, rclcpp_action) |
+| Cards | [delivery_bot_core#17](https://github.com/leonst2/delivery_bot_core/issues/17) (planner, done), [delivery_bot_core#18](https://github.com/leonst2/delivery_bot_core/issues/18) (post-processing, done) |
+| Language | C++ (rclcpp, rclcpp_action); Python for `delivery_bot_planner.steps` |
 | Executable | `planner` |
-| Libraries | `planner_core` (the search, no ROS), `planner_node` (the node, for in-process tests) |
+| Libraries | `planner_core` (search, smoothing, resampling, metrics; no ROS), `planner_node` (the node, for in-process tests) |
 
 ## Interface
 
@@ -17,7 +17,7 @@ Hybrid-A* path planner for the Ackermann robot (PlanPath action). Path smoothing
 | `/plan_path` | action `delivery_bot_interfaces/PlanPath` | server | One search at a time, on its own thread. Feedback: expanded nodes. |
 | `map_topic` (default `/costmap/global`) | `nav_msgs/OccupancyGrid`, transient-local | in | The costmap (#14) once it exists; set `map_topic: /map` to plan on the static map. Origin yaw must be 0. |
 | `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | in | Only for starts with an empty `frame_id`: `map → … → base_link`, latest transforms. |
-| `/plan` | `nav_msgs/Path` (`map`), transient-local | out | Every successful result, sampled every `path_resolution`. |
+| `/plan` | `nav_msgs/Path` (`map`), transient-local | out | Every successful result, as in the result (see Paths). |
 | `/heartbeat` | `delivery_bot_interfaces/Heartbeat` | out | 4 Hz on the steady clock. OK, also without a map (detail says so); WARN if a map was rejected. |
 
 **Goals:** `start` with an empty `frame_id` means the current pose; otherwise `start` and `goal` must be in `map`
@@ -25,9 +25,17 @@ Hybrid-A* path planner for the Ackermann robot (PlanPath action). Path smoothing
 `ERROR_INVALID_START` / `ERROR_INVALID_GOAL` (in collision, off the map, wrong frame, no TF), `ERROR_NO_PATH` (no
 path, or no map received yet), `ERROR_TIMEOUT`. A cancelled goal ends as canceled.
 
-**Paths:** `nav_msgs/Path` has no driving direction. The poses carry the robot heading, so a reverse segment is
-recognisable by poses moving against their heading. A path ends exactly on the goal when a Reeds-Shepp shot reaches it,
-otherwise within `goal_xy_tolerance` / `goal_yaw_tolerance` (see below).
+**Paths:** every found path is smoothed, validated and resampled (see Post-processing). `nav_msgs/Path` has no driving
+direction, so the result encodes it:
+
+- The poses are spaced uniformly within each direction run (a stretch without a cusp), at most `path_resolution`
+  apart. Both ends of every run are poses, so **at a cusp the pose appears twice**: split the runs there.
+- The yaw is the robot heading: in a reverse run the poses move against it.
+
+A path ends exactly on the goal when a Reeds-Shepp shot reaches it, otherwise within `goal_xy_tolerance` /
+`goal_yaw_tolerance` (see below). The result also reports `cost` (of the final path), `length`, `max_curvature` and
+`min_clearance` (a lower bound of the footprint's distance to the nearest obstacle); the node logs them with the cost
+before smoothing and the smoothing time.
 
 ## Algorithm
 
@@ -52,6 +60,23 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   the robot's pose to that path 1.5–5 m ahead (short cusp-free Reeds-Shepp curve) and keeps the rest, if it is still
   collision-free on the current map. Otherwise it plans from scratch.
 
+## Post-processing
+
+- **Smoothing** (`smoothing.hpp`): analytic shortcuts. From each waypoint (segment boundary), the farthest shortest
+  Reeds-Shepp curve (Dubins without reverse) to a waypoint at most `smooth.window` segments ahead replaces the stretch
+  between them if it lowers the planner's cost (junction penalties included) and passes the swept check, refined at the
+  path's start and end as in the search. Up to `smooth.passes` passes. The curves only use 0 and ±1/R_min, so the
+  curvature limit holds exactly, the result is still constant-curvature segments (re-plan reuse works on it), and the
+  start and end poses don't move. A cusp only goes away when the path without it is cheaper.
+- **Validation** (`path_metrics.hpp`): |κ| ≤ 1/R_min and the refined swept check over the whole path. The node falls
+  back to the unsmoothed path with a WARN if the smoothed one fails (it shouldn't: every shortcut is checked).
+- **Resampling** (`resample.hpp`): uniform per direction run, as described under Paths.
+- **Steps** (`delivery_bot_planner/steps.py`, for the executive #21): `segment(path, start_s, step_size)` returns a
+  `Step` with the step's `nav_msgs/Path`, `start_s`, `end_s` and `direction`. The step is exactly `step_size` long
+  along the path's poses, or shorter at the end of its run, and never crosses a cusp; a `start_s` on a cusp belongs to
+  the run after it. `None` at the end of the path. Arc lengths are measured along the 5 cm chords (3 µm shorter than
+  the arc per chord on R_min arcs).
+
 ## Parameters
 
 | Parameter | Default | |
@@ -69,23 +94,32 @@ Hybrid-A* over (x, y, heading bin, driving direction):
 | `steering_penalty`, `steering_change_penalty`, `cost_weight` | 0.05, 0.2, 1.0 | |
 | `heuristic_weight` | 1.5 | |
 | `goal_xy_tolerance`, `goal_yaw_tolerance` | 0.2 m, 0.1 rad | |
+| `smooth.enabled`, `smooth.window`, `smooth.passes` | true, 24, 3 | smoothing |
 
 ## Tests and tuning
 
 `colcon test --packages-select delivery_bot_planner`:
 
-- `test_planner_core`: heuristic; the card's mock maps (open field, L-corner corridor, U-turn dead end, parking bay,
+- `test_planner_core`: resampling (uniform runs, repeated cusp poses, heading); metrics and validation; smoothing
+  (straight unchanged, lattice zig-zag, S-bend between walls, U-turn keeps its cusps, start next to a wall, deterministic,
+  forward-only uses Dubins); heuristic; the card's mock maps (open field, L-corner corridor, U-turn dead end, parking bay,
   narrow gap, enclosed goal) with every path checked for its endpoints, collisions (refined swept check) and
   curvature ≤ 1/R_min; errors, time limit, cancellation; byte-identical paths across runs and instances; re-plan reuse
   and its fallbacks; the planar TF chain; and the benchmark below.
-- `test_planner_node`: the node in-process (no map, plan and `/plan`, start from TF, wrong goal frame).
+- `test_planner_node`: the node in-process (no map, plan and `/plan` with uniform spacing and the metrics, start from
+  TF, wrong goal frame).
+- `test_steps` (pytest): `segment` on straight, S-curve and U-turn paths: exact step lengths, shorter last piece of a
+  run, never across a cusp, reverse direction, start mid-path and on a cusp, end of path, the `nav_msgs` wrapper.
 
 **Benchmark** (`test_benchmark.cpp`, standing in for the #26 corpus): four city-like 100 × 100 m maps at 0.1 m (blocks,
 8 m streets, parked cars, clutter), 100 street-to-street queries with headings along the street (either direction,
-±25°) and at least 0.1 m clearance. Release on arm64: median 36 ms, p95 0.61 s, no failures; the test asserts
+±25°) and at least 0.1 m clearance; every path is also smoothed and validated, and the time includes the smoothing.
+Release on arm64: median 55 ms, p95 0.68 s, no failures; smoothing median 9 ms, p95 34 ms, cost −7 % (median). The
+test asserts
 p95 < 1 s in optimised builds, scaled up (at most 2×) on machines that check poses more slowly than a reference about
 20 % faster than the x86_64 CI runner, so a slow shared runner doesn't fail the test (CI: p95 0.94–1.04 s against a
-limit of 1.2–1.5 s). With uniformly random headings (goals across the street next to a parked car) p95 is
+limit of 1.2–1.5 s, before smoothing was added), and smoothing p95 < 50 ms with the same scaling. With uniformly
+random headings (goals across the street next to a parked car) p95 is
 about 0.66 s.
 
 How the defaults were chosen: at weight 1.0 the search explored tens of thousands of nodes per query (1–2 s and more),
@@ -97,6 +131,7 @@ cusp penalty of 4 m halves the cusps of 3 m at little cost in time.
 
 ## Known limitations
 
-- Paths are not smoothed yet (#18): they follow the 0.5 m primitives and Reeds-Shepp curves.
+- Smoothed paths are still constant-curvature arcs (the shortcuts use 0 and ±1/R_min, i.e. full lock in turns): the
+  steering jumps where arcs meet. The step controller (#19) limits the steering rate.
 - Weighted A* returns a path within 1.5× of the cheapest, not the cheapest.
 - Planning on `/costmap/global` needs #14; until then set `map_topic: /map` (needs #12) or the node waits for a map.

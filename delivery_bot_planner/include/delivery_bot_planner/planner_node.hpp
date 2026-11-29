@@ -25,6 +25,7 @@
 #include "delivery_bot_planner/hybrid_astar.hpp"
 #include "delivery_bot_planner/planar_tf.hpp"
 #include "delivery_bot_planner/planner_params.hpp"
+#include "delivery_bot_planner/smoothing.hpp"
 
 namespace delivery_bot_planner
 {
@@ -56,6 +57,9 @@ private:
     const Snapshot & snap, const delivery_bot_geometry::Pose2 & target, const std::shared_ptr<GoalHandle> & goal_handle,
     std::chrono::steady_clock::time_point started) const;
   void execute(const std::shared_ptr<GoalHandle> & goal_handle);
+  /// Smooths and validates a found path, fills the result from it and logs its metrics; returns the final path.
+  delivery_bot_geometry::Path post_process(
+    const Snapshot & snap, const PlanResult & planned, PlanPath::Result & result) const;
   [[nodiscard]] nav_msgs::msg::Path to_message(const delivery_bot_geometry::Path & path) const;
 
   // Parameters.
@@ -64,6 +68,8 @@ private:
   double default_time_limit_{1.0};
   double path_resolution_{0.05};
   PlannerParams planner_params_;
+  bool smooth_enabled_{true};
+  SmoothParams smooth_params_;
   delivery_bot_collision::FootprintParams footprint_params_;
   delivery_bot_collision::CheckerParams checker_params_;
 
