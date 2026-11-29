@@ -11,6 +11,9 @@ uint8 ERROR_INVALID_GOAL=4
 nav_msgs/Path path
 float32 cost
 float32 planning_time  # s
+float32 length         # m, travelled arc length of path
+float32 max_curvature  # 1/m, max |steering curvature| along path
+float32 min_clearance  # m, lower bound of the footprint's distance to the nearest obstacle along path
 uint8 error_code       # one of the ERROR_ constants above
 ---
 uint32 expanded_nodes
