@@ -31,6 +31,7 @@ add_library(planner_core SHARED
   src/planar_tf.cpp
   src/resample.cpp
   src/path_metrics.cpp
+  src/smoothing.cpp
 )
 target_include_directories(planner_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -78,6 +79,7 @@ if(BUILD_TESTING)
     test/test_planar_tf.cpp
     test/test_resample.cpp
     test/test_path_metrics.cpp
+    test/test_smoothing.cpp
     test/test_benchmark.cpp
     TIMEOUT 300
   )
