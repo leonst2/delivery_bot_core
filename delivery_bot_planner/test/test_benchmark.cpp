@@ -1,4 +1,5 @@
 // Planning time on city-like maps: the card asks for < 1 s in 95 % of the queries on 100 x 100 m maps at 0.1 m.
+// The time includes the smoothing (delivery_bot_core#18), as in the node.
 // Stands in for the benchmark corpus of delivery_bot_core#26 until it exists.
 //
 // The 1 s limit holds on a reference machine. Shared CI runners vary by 20 % and more between runs, so the limit is
@@ -21,6 +22,8 @@
 #include "delivery_bot_geometry/angle.hpp"
 #include "delivery_bot_geometry/se2.hpp"
 #include "delivery_bot_planner/hybrid_astar.hpp"
+#include "delivery_bot_planner/path_metrics.hpp"
+#include "delivery_bot_planner/smoothing.hpp"
 #include "test_maps.hpp"
 
 namespace dbc = delivery_bot_collision;
@@ -99,7 +102,9 @@ TEST(Benchmark, NinetyFivePercentUnderOneSecond)
 {
   constexpr int kMaps = 4;
   constexpr int kQueriesPerMap = 25;
-  std::vector<double> seconds;
+  std::vector<double> seconds;  // search + smoothing
+  std::vector<double> smoothing_seconds;
+  std::vector<double> cost_ratios;  // smoothed / raw
   std::vector<std::size_t> expansions;
   int failures = 0;
   double rate = 0.0;  // the slower of before and after planning, in case the runner slows down in between
@@ -118,8 +123,12 @@ TEST(Benchmark, NinetyFivePercentUnderOneSecond)
       limits.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
       const auto t0 = std::chrono::steady_clock::now();
       const auto result = planner.plan(start, goal, limits);
-      const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - t0;
+      const auto t1 = std::chrono::steady_clock::now();
+      const dbg::Path smoothed = dbp::smooth(planner, result.path);
+      const auto t2 = std::chrono::steady_clock::now();
+      const std::chrono::duration<double> elapsed = t2 - t0;
       seconds.push_back(elapsed.count());
+      smoothing_seconds.push_back(std::chrono::duration<double>(t2 - t1).count());
       expansions.push_back(result.expanded);
       if (result.error != dbp::PlanError::kNone) {
         ++failures;
@@ -129,6 +138,12 @@ TEST(Benchmark, NinetyFivePercentUnderOneSecond)
       } else {
         EXPECT_FALSE(checker->path_in_collision(result.path, {true, true}));
         EXPECT_LE(dbg::distance(result.path.end(), goal), planner.params().goal_xy_tolerance + 1e-9);
+        EXPECT_TRUE(dbp::validate(*checker, smoothed, planner.params().motion.min_turning_radius));
+        EXPECT_TRUE(dbg::approx_equal(smoothed.end(), result.path.end(), 1e-9));
+        const double raw_cost = planner.path_cost(result.path);
+        const double smoothed_cost = planner.path_cost(smoothed);
+        EXPECT_LE(smoothed_cost, raw_cost + 1e-9);
+        cost_ratios.push_back(raw_cost > 0.0 ? smoothed_cost / raw_cost : 1.0);
       }
     }
     if (m == kMaps - 1) {
@@ -146,12 +161,20 @@ TEST(Benchmark, NinetyFivePercentUnderOneSecond)
   std::printf(
     "planning: %zu queries, median %.3f s, p95 %.3f s, max %.3f s, median expansions %zu, failures %d\n", sorted.size(),
     median, p95, worst, expansions[expansions.size() / 2], failures);
+  std::sort(smoothing_seconds.begin(), smoothing_seconds.end());
+  const double smoothing_p95 = smoothing_seconds[smoothing_seconds.size() * 95 / 100];
+  std::sort(cost_ratios.begin(), cost_ratios.end());
+  std::printf(
+    "smoothing: median %.4f s, p95 %.4f s, max %.4f s; cost smoothed / raw: median %.3f, min %.3f\n",
+    smoothing_seconds[smoothing_seconds.size() / 2], smoothing_p95, smoothing_seconds.back(),
+    cost_ratios.empty() ? 1.0 : cost_ratios[cost_ratios.size() / 2], cost_ratios.empty() ? 1.0 : cost_ratios.front());
   std::printf(
     "machine: %.2f M pose checks/s (reference %.2f M/s), p95 limit %.3f s\n", rate / 1e6,
     kReferenceChecksPerSecond / 1e6, limit);
   EXPECT_EQ(failures, 0);
 #ifdef __OPTIMIZE__
   EXPECT_LT(p95, limit);
+  EXPECT_LT(smoothing_p95, 0.05 * slowdown);  // smoothing is a small part of the budget
 #else
   GTEST_SKIP() << "unoptimised build: planning time not asserted";
 #endif
