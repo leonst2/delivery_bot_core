@@ -14,7 +14,9 @@
 #include <vector>
 
 #include "delivery_bot_collision/grid.hpp"
+#include "delivery_bot_planner/path_metrics.hpp"
 #include "delivery_bot_planner/replan.hpp"
+#include "delivery_bot_planner/resample.hpp"
 
 namespace delivery_bot_planner
 {
@@ -74,6 +76,11 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
   p.heuristic_weight = declare_parameter("heuristic_weight", p.heuristic_weight);
   p.goal_xy_tolerance = declare_parameter("goal_xy_tolerance", p.goal_xy_tolerance);
   p.goal_yaw_tolerance = declare_parameter("goal_yaw_tolerance", p.goal_yaw_tolerance);
+  smooth_enabled_ = declare_parameter("smooth.enabled", smooth_enabled_);
+  smooth_params_.window =
+    static_cast<std::size_t>(declare_parameter("smooth.window", static_cast<std::int64_t>(smooth_params_.window)));
+  smooth_params_.passes =
+    static_cast<int>(declare_parameter("smooth.passes", static_cast<std::int64_t>(smooth_params_.passes)));
 
   const auto latched = rclcpp::QoS(1).transient_local().reliable();
   map_subscription_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
@@ -161,7 +168,7 @@ nav_msgs::msg::Path PlannerNode::to_message(const dbg::Path & path) const
   nav_msgs::msg::Path message;
   message.header.frame_id = map_frame_;
   message.header.stamp = now();
-  for (const dbg::PathSample & sample : path.sample(path_resolution_)) {
+  for (const dbg::PathSample & sample : resample(path, path_resolution_)) {
     geometry_msgs::msg::PoseStamped pose;
     pose.header = message.header;
     pose.pose.position.x = sample.pose.x;
@@ -269,17 +276,49 @@ void PlannerNode::execute(const std::shared_ptr<GoalHandle> & goal_handle)
     finish(static_cast<std::uint8_t>(planned.error));
     return;
   }
-  result->path = to_message(planned.path);
-  result->cost = static_cast<float>(planned.cost);
+  dbg::Path path = post_process(snap, planned, *result);
   plan_publisher_->publish(result->path);
   {
     const std::lock_guard<std::mutex> lock(state_mutex_);
     if (planner_ == snap.planner) {  // still the same map
-      last_path_ = planned.path;
+      last_path_ = std::move(path);
       last_goal_ = target;
     }
   }
   finish(PlanPath::Result::ERROR_NONE);
+}
+
+dbg::Path PlannerNode::post_process(const Snapshot & snap, const PlanResult & planned, PlanPath::Result & result) const
+{
+  const HybridAStar & planner = *snap.planner;
+  const auto started = std::chrono::steady_clock::now();
+  dbg::Path path = planned.path;
+  if (smooth_enabled_) {
+    dbg::Path smoothed = smooth(planner, planned.path, smooth_params_);
+    if (validate(planner.checker(), smoothed, planner.params().motion.min_turning_radius)) {
+      path = std::move(smoothed);
+    } else {
+      // The smoother only accepts checked shortcuts, so this means a bug: keep the searched path.
+      RCLCPP_WARN(get_logger(), "PlanPath: the smoothed path failed validation; using the unsmoothed one");
+    }
+  }
+  const double smoothing_time = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+  const PathMetrics metrics = measure(planner.checker(), path, path_resolution_);
+  const double cost = planner.path_cost(path);
+  result.path = to_message(path);
+  result.cost = static_cast<float>(cost);
+  result.length = static_cast<float>(metrics.length);
+  result.max_curvature = static_cast<float>(metrics.max_curvature);
+  result.min_clearance = static_cast<float>(metrics.min_clearance);
+  const std::string source =
+    planned.expanded > 0 ? std::to_string(planned.expanded) + " expansions" : std::string("previous path reused");
+  RCLCPP_INFO(
+    get_logger(),
+    "PlanPath: %.2f m, %zu cusps, max curvature %.3f 1/m, min clearance %.3f m, cost %.2f (unsmoothed %.2f), "
+    "%s, smoothing %.1f ms",
+    metrics.length, metrics.cusps, metrics.max_curvature, metrics.min_clearance, cost, planned.cost, source.c_str(),
+    1e3 * smoothing_time);
+  return path;
 }
 
 }  // namespace delivery_bot_planner
