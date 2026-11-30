@@ -118,7 +118,7 @@ Release on arm64: median 55 ms, p95 0.68 s, no failures; smoothing median 9 ms, 
 test asserts
 p95 < 1 s in optimised builds, scaled up (at most 2×) on machines that check poses more slowly than a reference about
 20 % faster than the x86_64 CI runner, so a slow shared runner doesn't fail the test (CI: p95 0.94–1.04 s against a
-limit of 1.2–1.5 s, before smoothing was added), and smoothing p95 < 50 ms with the same scaling. With uniformly
+limit of 1.2–1.5 s, before smoothing was added), and smoothing p95 < 100 ms with the same scaling. With uniformly
 random headings (goals across the street next to a parked car) p95 is
 about 0.66 s.
 
