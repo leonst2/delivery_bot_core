@@ -16,6 +16,7 @@ name = "tracker"
 path = "src/main.rs"
 
 [dependencies]
+delivery_bot_geometry = { path = "../delivery_bot_geometry/rust" }
 anyhow = "1"
 nalgebra = "0.33"
 rclrs = "0.8"
