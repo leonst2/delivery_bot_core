@@ -222,10 +222,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
+name = "delivery_bot_geometry"
+version = "0.1.0"
+
+[[package]]
 name = "delivery_bot_step_controller"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "delivery_bot_geometry",
  "rclrs",
  "ros-env",
 ]
@@ -604,6 +609,8 @@ dependencies = [
 [[package]]
 name = "rosidl_runtime_rs"
 version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76f1c3a806380f367275768d7fcd71a19d74af71183e304ca96264043399a544"
 dependencies = [
  "cfg-if",
  "rustflags",
