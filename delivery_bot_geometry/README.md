@@ -71,6 +71,11 @@ delivery_bot_geometry = { path = "../delivery_bot_geometry/rust" }
 
 Points are `(f64, f64)` tuples, and "no upper window limit" is `f64::INFINITY`.
 
+It also holds `TfBuffer`, a planar TF buffer for the Rust nodes (the stack has no tf2_ros): `insert` takes the x, y and
+yaw of each `/tf` and `/tf_static` transform (`yaw_from_quaternion`), and `lookup(target, source, stamp)` follows the
+chain with interpolation, a lookup tolerance, pruned history and a reset on a clock jump back (`/sim/reset`). It has no
+ROS types and no C++ counterpart. The tracker and the step controller use it.
+
 ## Tests
 
 `colcon test --packages-select delivery_bot_geometry` runs the gtest suite. `cargo test` in `rust/` runs the Rust
