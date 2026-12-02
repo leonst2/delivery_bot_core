@@ -1,13 +1,106 @@
 # delivery_bot_executive
 
-Grid-step executive (NavigateToGoal: halt, perceive, map, plan, yield check, move one step) and the mission manager (multi-stop routes, goal queue, cancel and abort).
+Grid-step executive (`NavigateToGoal`): halt → perceive → update map → plan → yield check → move one step, until the
+goal is reached. The mission manager (#22, multi-stop routes) will live here too.
 
 | | |
 | --- | --- |
-| Card | [delivery_bot_core#21](https://github.com/leonst2/delivery_bot_core/issues/21), [delivery_bot_core#22](https://github.com/leonst2/delivery_bot_core/issues/22) |
+| Card | [delivery_bot_core#21](https://github.com/leonst2/delivery_bot_core/issues/21), [delivery_bot_core#22](https://github.com/leonst2/delivery_bot_core/issues/22) (mission manager, not started) |
 | Language | Python (rclpy) |
 | Executable | `executive` |
+| Modules | `loop` (the state machine, no ROS), `yield_check` (geometry, no ROS), `planar_tf` (latest-transform tree), `executive` (the node) |
 
-**Status: stub.** `executive` only publishes `delivery_bot_interfaces/Heartbeat` on `/heartbeat` (through
-`HeartbeatPublisher` from `delivery_bot_bringup`), so the stack and its health monitor run. The card replaces it
-with the real node.
+## Interface
+
+| | Type | |
+| --- | --- | --- |
+| `/navigate_to_goal` | action `delivery_bot_interfaces/NavigateToGoal` (server) | Goal in `map` (or an empty frame). `goal_tolerance` 0 = the parameter. Feedback: the state and `distance_remaining`. |
+| `/goal_pose` | `geometry_msgs/PoseStamped` (in) | Same as a goal without a result (minimap click, sim#18). |
+| `/grid_step/state` | `delivery_bot_interfaces/GridStepState` (out, transient-local) | Every transition, with `step_index` (steps done), `replans`, `yields`, `goal` and `detail`. |
+| `/plan_path` | action `PlanPath` (client) | From the current pose (empty `start.frame_id`) to the goal, every cycle. |
+| `/execute_step` | action `ExecuteStep` (client) | The next `step_size` of the plan. |
+| `/costmap/update` | service `std_srvs/Trigger` (client) | Returns once both costmaps include every observation received before the call (#14). |
+| `/odom` | `nav_msgs/Odometry` (in) | `twist.linear.x` for the halt check, by the message stamps. |
+| `/tf`, `/tf_static` | `tf2_msgs/TFMessage` (in) | `map → … → base_link` for the goal check. |
+| `/scan/filtered`, `/stereo/points`, `/tracked_obstacles` | `LaserScan`, `PointCloud2`, `TrackedObstacleArray` (in) | PERCEIVE waits for one of each that is newer than the halt (`perceive_topics`). |
+| `/heartbeat` | `delivery_bot_interfaces/Heartbeat` (out) | OK with the state; WARN while an input has been missing for > `input_warn_after` or a server isn't there. |
+
+## The loop
+
+| State | Leaves when | Next |
+| --- | --- | --- |
+| HALT | `/odom` has been below `halt_speed` for `halt_duration` and the pose is known | DONE if within the goal tolerance, else PERCEIVE |
+| PERCEIVE | every topic in `perceive_topics` has a message stamped after the robot stopped and newer than the one used last time | UPDATE_MAP (or PLAN without `update_costmap`) |
+| UPDATE_MAP | `/costmap/update` responded | PLAN; on failure HALT, FAILED (`ERROR_INTERNAL`) after `max_replan_failures` in a row |
+| PLAN | `PlanPath` finished | yield check; on failure HALT and perceive again, FAILED (`ERROR_NO_PATH`) after `max_replan_failures` in a row |
+| YIELD | a tracked obstacle would cross the next step | PERCEIVE (the robot stays halted); FAILED (`ERROR_BLOCKED`) after yielding for `yield_timeout` |
+| MOVE_ONE_STEP | `ExecuteStep` finished | HALT; a failed step counts, FAILED (`ERROR_BLOCKED`) after `max_step_failures` in a row |
+| DONE, FAILED | a new goal | HALT |
+
+- **The step** is `delivery_bot_planner.steps.segment_poses(path, 0, step_size)`. Every plan starts at the robot, so
+  the step is the first `step_size` of it, shorter at the end of a direction run and never across a cusp.
+- **The yield check** only runs when `/tracked_obstacles` is perceived. It's conservative: each track's disc
+  sweeps a capsule from `position` to `position + velocity × T` (T = the nominal step duration from `max_speed`,
+  `accel` and `decel`, plus `yield_time_margin`), grown by `yield_padding`. That capsule is tested against the padded
+  footprint at every pose of the step. A track that has been slower than `stationary_speed` for `stationary_timeout`
+  is ignored. Static obstacles are the costmap's job, and the next PLAN goes around them.
+- **A new goal or a cancel** first cancels a running `PlanPath` or `ExecuteStep` and waits for its result, so the
+  step controller has stopped the robot. A running `/costmap/update` can't be cancelled, so it's awaited. The old
+  goal then ends as `ERROR_CANCELLED`, and the new one starts at HALT. A cancel ends in IDLE.
+- **Determinism.** The state machine takes all times from stamps and the node clock, and checks tracks in id order.
+  The same events give the same transitions and steps (`test_loop.py::test_deterministic`). A replay test against a
+  recording waits for the record/replay harness (#27).
+- **Sim reset.** When the node clock jumps back, the transforms and every remembered stamp are cleared.
+
+## Parameters
+
+| Parameter | Default | |
+| --- | --- | --- |
+| `step_size` | 0.5 m | |
+| `goal_tolerance` | 0.25 m | position only, when the goal's is 0 |
+| `max_replan_failures`, `max_step_failures` | 3, 3 | in a row |
+| `halt_speed`, `halt_duration` | 0.02 m/s, 0.2 s | |
+| `perceive_topics` | `/scan/filtered`, `/stereo/points`, `/tracked_obstacles` | `[]` waits for nothing |
+| `update_costmap` | true | |
+| `plan_time_limit` | 1.0 s | `PlanPath.time_limit` |
+| `max_speed` | 0.5 m/s | `ExecuteStep.max_speed` (0 = the controller's default) and the step duration estimate |
+| `accel`, `decel` | 0.5, 0.5 m/s² | step duration estimate (as the step controller) |
+| `stationary_speed`, `stationary_timeout` | 0.1 m/s, 2.0 s | |
+| `yield_timeout`, `yield_padding`, `yield_time_margin` | 30 s, 0.2 m, 1.0 s | |
+| `footprint.{x_min,x_max,y_min,y_max,padding}` | −0.085, 0.575, −0.27, 0.27, 0.05 m | as the planner |
+| `map_frame`, `base_frame` | `map`, `base_link` | |
+| `input_warn_after`, `tick_rate` | 2.0 s, 20 Hz | |
+
+## Until the inputs exist
+
+The scan filter (#9), stereo (#10) and costmap (#14) are still stubs, and so are odometry and localization
+(#7, #8). Turn off what isn't published yet, otherwise the loop waits in PERCEIVE (heartbeat WARN):
+
+```bash
+ros2 run delivery_bot_executive executive --ros-args -p use_sim_time:=true \
+  -p perceive_topics:='[]' -p update_costmap:=false
+ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped "{header: {frame_id: map}, pose: {position: {x: 3.0}}}"
+```
+
+`/odom` and `map → base_link` are always needed.
+
+## Tests
+
+`colcon test --packages-select delivery_bot_executive`:
+
+- `test_loop.py`: every transition with scripted events, without ROS. Covers:
+  - the halt condition, the goal check, perceive stamps and disabled inputs
+  - costmap, plan and step failures with their limits
+  - yielding, stationary tracks and the yield timeout
+  - pre-emption and cancel in every phase
+  - a clock reset, and determinism
+- `test_yield_check.py`, `test_planar_tf.py`: the geometry and the transform tree.
+- `test_executive_node.py`: the node in-process against fake `PlanPath`/`ExecuteStep` servers, `/costmap/update`,
+  TF, odometry and sensors. Covers a full run, `/goal_pose`, pre-emption and cancel (the step is cancelled before the
+  next HALT), and rejected goals.
+
+## Limitations
+
+- The goal check is position only. The planner already ends the path at the goal's heading.
+- The yield check uses each track's current velocity over the whole step (no turning prediction). It's
+  conservative, so in dense traffic the robot waits rather than squeezes.
