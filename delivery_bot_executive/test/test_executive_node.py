@@ -1,0 +1,241 @@
+"""The executive node in-process against a fake world: PlanPath, ExecuteStep, /costmap/update, TF, odometry, sensors."""
+
+import os
+import threading
+import time
+
+from geometry_msgs.msg import PoseStamped, TransformStamped
+from nav_msgs.msg import Odometry
+import pytest
+import rclpy
+from rclpy.action import ActionClient, ActionServer, CancelResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor, SingleThreadedExecutor
+from rclpy.node import Node
+from rclpy.parameter import Parameter
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import LaserScan, PointCloud2
+from std_srvs.srv import Trigger
+from tf2_msgs.msg import TFMessage
+
+from delivery_bot_executive.executive import Executive
+from delivery_bot_interfaces.action import ExecuteStep, NavigateToGoal, PlanPath
+from delivery_bot_interfaces.msg import GridStepState, TrackedObstacleArray
+
+S = GridStepState
+LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+
+
+def pose_stamped(x, y, frame='map'):
+    msg = PoseStamped()
+    msg.header.frame_id = frame
+    msg.pose.position.x = x
+    msg.pose.position.y = y
+    msg.pose.orientation.w = 1.0
+    return msg
+
+
+class FakeWorld(Node):
+    """A robot on the x axis that teleports to the end of each step."""
+
+    def __init__(self):
+        super().__init__('fake_world')
+        self.x = 0.0
+        self.block_steps = False
+        self.stopping = False
+        self.step_cancelled = threading.Event()
+        self.steps = []
+        self.states = []
+        group = ReentrantCallbackGroup()
+        self.tf_pub = self.create_publisher(TFMessage, '/tf', 10)
+        self.odom_pub = self.create_publisher(Odometry, '/odom', 10)
+        self.scan_pub = self.create_publisher(LaserScan, '/scan/filtered', 10)
+        self.points_pub = self.create_publisher(PointCloud2, '/stereo/points', 10)
+        self.tracks_pub = self.create_publisher(TrackedObstacleArray, '/tracked_obstacles', 10)
+        self.goal_pub = self.create_publisher(PoseStamped, '/goal_pose', 10)
+        self.create_subscription(GridStepState, '/grid_step/state', lambda m: self.states.append(m), LATCHED)
+        self.create_timer(0.02, self._publish)
+        ActionServer(self, PlanPath, '/plan_path', self._plan, callback_group=group)
+        ActionServer(self, ExecuteStep, '/execute_step', self._step, callback_group=group,
+                     cancel_callback=lambda _: CancelResponse.ACCEPT)
+        self.create_service(Trigger, '/costmap/update', self._update, callback_group=group)
+        self.nav = ActionClient(self, NavigateToGoal, '/navigate_to_goal', callback_group=group)
+
+    def state_names(self):
+        return [m.state_name for m in self.states]
+
+    def _publish(self):
+        stamp = self.get_clock().now().to_msg()
+        t = TransformStamped()
+        t.header.stamp = stamp
+        t.header.frame_id = 'map'
+        t.child_frame_id = 'base_link'
+        t.transform.translation.x = self.x
+        t.transform.rotation.w = 1.0
+        self.tf_pub.publish(TFMessage(transforms=[t]))
+        odom = Odometry()
+        odom.header.stamp = stamp
+        self.odom_pub.publish(odom)
+        for pub, msg in ((self.scan_pub, LaserScan()), (self.points_pub, PointCloud2()),
+                         (self.tracks_pub, TrackedObstacleArray())):
+            msg.header.stamp = stamp
+            pub.publish(msg)
+
+    def _plan(self, goal_handle):
+        goal_x = goal_handle.request.goal.pose.position.x
+        n = max(1, round(abs(goal_x - self.x) / 0.05))
+        result = PlanPath.Result()
+        result.path.header.frame_id = 'map'
+        result.path.poses = [pose_stamped(self.x + (goal_x - self.x) * i / n, 0.0) for i in range(n + 1)]
+        result.length = abs(goal_x - self.x)
+        goal_handle.succeed()
+        return result
+
+    def _step(self, goal_handle):
+        path = goal_handle.request.path
+        self.steps.append([p.pose.position.x for p in path.poses])
+        result = ExecuteStep.Result()
+        if self.block_steps:
+            while not goal_handle.is_cancel_requested and not self.stopping:
+                time.sleep(0.01)
+            self.step_cancelled.set()
+            goal_handle.canceled()
+            result.error_code = ExecuteStep.Result.ERROR_CANCELLED
+            return result
+        start = self.x
+        self.x = path.poses[-1].pose.position.x
+        goal_handle.succeed()
+        result.success = True
+        result.distance_travelled = abs(self.x - start)
+        return result
+
+    def _update(self, request, response):
+        response.success = True
+        return response
+
+
+@pytest.fixture
+def ros():
+    """The fake world spins in a background thread; the executive on a single-threaded executor, as in production."""
+    os.environ['ROS_DOMAIN_ID'] = '121'  # apart from other packages' node tests running at the same time
+    rclpy.init()
+    world_executor = MultiThreadedExecutor()
+    executive_executor = SingleThreadedExecutor()
+    nodes = []
+    world = FakeWorld()
+    nodes.append(world)
+    world_executor.add_node(world)
+    thread = threading.Thread(target=world_executor.spin, daemon=True)
+    thread.start()
+
+    def add_executive(**kwargs):
+        node = Executive(**kwargs)
+        nodes.append(node)
+        executive_executor.add_node(node)
+        return node
+
+    def spin_until(condition, timeout=20.0):
+        deadline = time.monotonic() + timeout
+        while not condition():
+            assert time.monotonic() < deadline, 'timed out'
+            executive_executor.spin_once(timeout_sec=0.01)
+
+    yield world, add_executive, spin_until
+    world.stopping = True
+    executive_executor.shutdown()
+    world_executor.shutdown()
+    thread.join(timeout=5.0)
+    for node in nodes:
+        node.destroy_node()
+    rclpy.shutdown()
+
+
+def navigate(world, spin_until, x, tolerance=0.05, frame='map'):
+    spin_until(lambda: world.nav.server_is_ready())
+    goal = NavigateToGoal.Goal(goal=pose_stamped(x, 0.0, frame), goal_tolerance=tolerance)
+    future = world.nav.send_goal_async(goal)
+    spin_until(future.done)
+    return future.result()
+
+
+def result_of(handle, spin_until):
+    future = handle.get_result_async()
+    spin_until(future.done)
+    return future.result()
+
+
+def test_drives_to_the_goal_step_by_step(ros):
+    world, add, spin_until = ros
+    add()
+    handle = navigate(world, spin_until, 1.2)
+    assert handle.accepted
+    response = result_of(handle, spin_until)
+    result = response.result
+    assert (result.success, result.error_code, result.steps, result.replans) == (True, 0, 3, 2)
+    assert world.x == pytest.approx(1.2)
+    assert [round(s[-1] - s[0], 6) for s in world.steps] == [0.5, 0.5, 0.2]
+    cycle = ['HALT', 'PERCEIVE', 'UPDATE_MAP', 'PLAN', 'MOVE_ONE_STEP']
+    spin_until(lambda: world.state_names()[-1:] == ['DONE'])
+    assert world.state_names() == ['IDLE'] + cycle * 3 + ['HALT', 'DONE']
+    assert world.states[-1].step_index == 3
+    assert world.states[-1].goal.pose.position.x == pytest.approx(1.2)
+
+
+def test_goal_pose_without_perception_or_costmap(ros):
+    world, add, spin_until = ros
+    add(parameter_overrides=[Parameter('perceive_topics', value=['']), Parameter('update_costmap', value=False)])
+    spin_until(lambda: world.state_names() == ['IDLE'])
+    world.goal_pub.publish(pose_stamped(0.5, 0.0))
+    spin_until(lambda: world.state_names()[-1:] == ['DONE'])
+    assert world.state_names() == ['IDLE', 'HALT', 'PERCEIVE', 'PLAN', 'MOVE_ONE_STEP', 'HALT', 'DONE']
+
+
+def test_new_goal_cancels_the_running_step_first(ros):
+    world, add, spin_until = ros
+    add()
+    world.block_steps = True
+    first = navigate(world, spin_until, 3.0)
+    spin_until(lambda: world.state_names()[-1:] == ['MOVE_ONE_STEP'] and len(world.steps) == 1)
+    world.goal_pub.publish(pose_stamped(0.5, 0.0))
+    spin_until(world.step_cancelled.is_set)
+    world.block_steps = False
+    response = result_of(first, spin_until)
+    assert (response.result.success, response.result.error_code) == (False, NavigateToGoal.Result.ERROR_CANCELLED)
+    spin_until(lambda: world.state_names()[-1:] == ['DONE'])
+    names = world.state_names()
+    assert names[names.index('MOVE_ONE_STEP') + 1] == 'HALT'
+    assert world.x == pytest.approx(0.5)
+
+
+def test_cancel_ends_idle(ros):
+    world, add, spin_until = ros
+    add()
+    world.block_steps = True
+    handle = navigate(world, spin_until, 3.0)
+    spin_until(lambda: world.state_names()[-1:] == ['MOVE_ONE_STEP'])
+    cancel = handle.cancel_goal_async()
+    spin_until(cancel.done)
+    response = result_of(handle, spin_until)
+    assert response.result.error_code == NavigateToGoal.Result.ERROR_CANCELLED
+    spin_until(lambda: world.state_names()[-1:] == ['IDLE'])
+    assert world.step_cancelled.is_set()
+
+
+def test_goal_in_another_frame_is_rejected(ros):
+    world, add, spin_until = ros
+    add()
+    assert not navigate(world, spin_until, 1.0, frame='odom').accepted
+
+
+def test_unknown_perceive_topic_is_an_error(ros):
+    _, add, _ = ros
+    with pytest.raises(ValueError):
+        add(parameter_overrides=[Parameter('perceive_topics', value=['/nothing'])])
+
+
+def test_state_values_match_the_message():
+    from delivery_bot_executive.loop import Error, State
+    for state in State:
+        assert getattr(S, state.name) == state.value
+    for error in Error:
+        assert getattr(NavigateToGoal.Result, f'ERROR_{error.name}') == error.value

@@ -482,6 +482,22 @@ def test_deterministic():
     assert first[-1].state == State.DONE
 
 
+def test_clock_reset_forgets_old_stamps():
+    run = Run()
+    run.start()
+    run.t = 100.0
+    run.halt()
+    run.perceive()  # used stamps around 100 s
+    run.do(run.loop.costmap_done(True))
+    run.do(run.loop.plan_done(straight(0.0, 3.0)))
+    run.step_ok()
+    run.do(run.loop.clock_reset())
+    run.t = 0.0
+    run.halt()
+    run.perceive()  # stamps near 0 s count again
+    assert run.loop.state == State.UPDATE_MAP
+
+
 def test_config_is_validated():
     with pytest.raises(ValueError):
         Config(step_size=0.0)

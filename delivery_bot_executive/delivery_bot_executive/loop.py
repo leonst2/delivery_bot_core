@@ -229,7 +229,7 @@ class GridStepLoop:
     def odom(self, stamp: float, speed: float) -> list:
         if self.state == State.HALT and not self._halted:
             if abs(speed) < self.config.halt_speed:
-                if self._still_since is None:
+                if self._still_since is None or stamp < self._still_since:
                     self._still_since = stamp
                 self._halted = stamp - self._still_since >= self.config.halt_duration - 1e-9
                 self._leave_halt()
@@ -248,6 +248,19 @@ class GridStepLoop:
         if self.goal is not None:
             self._stationary.update(stamp, self._tracks)
         self._perceived(TRACKS_TOPIC, stamp)
+        return self._drain()
+
+    def clock_reset(self) -> list:
+        """The clock jumped back (simulation reset): forget every stamp from the old timeline."""
+        self._latest.clear()
+        self._used.clear()
+        self._still_since = None
+        self._halted = False
+        self._perceive_after = -math.inf
+        self._tracks = []
+        self._tracks_stamp = -math.inf
+        self._stationary.clear()
+        self._yield_since = None
         return self._drain()
 
     def costmap_done(self, ok: bool, message: str = '') -> list:
