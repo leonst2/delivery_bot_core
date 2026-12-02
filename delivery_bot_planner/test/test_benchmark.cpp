@@ -107,7 +107,9 @@ TEST(Benchmark, NinetyFivePercentUnderOneSecond)
   std::vector<double> cost_ratios;  // smoothed / raw
   std::vector<std::size_t> expansions;
   int failures = 0;
-  double rate = 0.0;  // the slower of before and after planning, in case the runner slows down in between
+  int short_raw = 0;       // paths with a run below min_run_length (#43), before smoothing ...
+  int short_smoothed = 0;  // ... and after
+  double rate = 0.0;       // the slower of before and after planning, in case the runner slows down in between
   for (int m = 0; m < kMaps; ++m) {
     const auto checker = std::make_shared<const dbc::CollisionChecker>(
       dbp::test::city(static_cast<std::uint32_t>(100 + m)), dbc::FootprintParams{}.make());
@@ -139,6 +141,17 @@ TEST(Benchmark, NinetyFivePercentUnderOneSecond)
         EXPECT_FALSE(checker->path_in_collision(result.path, {true, true}));
         EXPECT_LE(dbg::distance(result.path.end(), goal), planner.params().goal_xy_tolerance + 1e-9);
         EXPECT_TRUE(dbp::validate(*checker, smoothed, planner.params().motion.min_turning_radius));
+        const double min_run = planner.params().min_run_length;
+        if (dbp::has_short_run(result.path.segments(), min_run, true)) {
+          ++short_raw;
+          std::printf(
+            "  short run (raw %.3f m, %zu expansions): (%.2f, %.2f, %.3f) -> (%.2f, %.2f, %.3f)\n",
+            dbp::shortest_run(result.path), result.expanded, start.x, start.y, start.yaw, goal.x, goal.y, goal.yaw);
+        }
+        if (dbp::has_short_run(smoothed.segments(), min_run, true)) {
+          ++short_smoothed;
+          std::printf("  short run (smoothed %.3f m)\n", dbp::shortest_run(smoothed));
+        }
         EXPECT_TRUE(dbg::approx_equal(smoothed.end(), result.path.end(), 1e-9));
         const double raw_cost = planner.path_cost(result.path);
         const double smoothed_cost = planner.path_cost(smoothed);
@@ -171,7 +184,10 @@ TEST(Benchmark, NinetyFivePercentUnderOneSecond)
   std::printf(
     "machine: %.2f M pose checks/s (reference %.2f M/s), p95 limit %.3f s\n", rate / 1e6,
     kReferenceChecksPerSecond / 1e6, limit);
+  std::printf("runs below min_run_length: %d raw, %d smoothed\n", short_raw, short_smoothed);
   EXPECT_EQ(failures, 0);
+  EXPECT_EQ(short_raw, 0);
+  EXPECT_EQ(short_smoothed, 0);
 #ifdef __OPTIMIZE__
   EXPECT_LT(p95, limit);
   EXPECT_LT(smoothing_p95, 0.1 * slowdown);  // smoothing is a small part of the budget

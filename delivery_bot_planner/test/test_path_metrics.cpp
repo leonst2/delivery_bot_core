@@ -79,8 +79,8 @@ TEST(PathMetrics, ValidateRejectsMicroRuns)
 {
   const auto checker = dbp::test::MapBuilder(20.0, 10.0).checker();
   const dbg::Path stuck({5.0, 5.0, 0.0}, {dbg::Segment::straight(0.026), dbg::Segment::straight(-3.0)});
-  EXPECT_TRUE(dbp::validate(*checker, stuck, 1.25));          // runs not checked
-  EXPECT_FALSE(dbp::validate(*checker, stuck, 1.25, 0.25));   // checked
+  EXPECT_TRUE(dbp::validate(*checker, stuck, 1.25));         // runs not checked
+  EXPECT_FALSE(dbp::validate(*checker, stuck, 1.25, 0.25));  // checked
   const dbg::Path fine({5.0, 5.0, 0.0}, {dbg::Segment::straight(0.5), dbg::Segment::straight(-3.0)});
   EXPECT_TRUE(dbp::validate(*checker, fine, 1.25, 0.25));
 }
