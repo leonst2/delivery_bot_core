@@ -34,7 +34,7 @@ goal is reached. The mission manager (#22, multi-stop routes) will live here too
 | UPDATE_MAP | `/costmap/update` responded | PLAN; on failure HALT, FAILED (`ERROR_INTERNAL`) after `max_replan_failures` in a row |
 | PLAN | `PlanPath` finished | yield check; on failure HALT and perceive again, FAILED (`ERROR_NO_PATH`) after `max_replan_failures` in a row |
 | YIELD | a tracked obstacle would cross the next step | PERCEIVE (the robot stays halted); FAILED (`ERROR_BLOCKED`) after yielding for `yield_timeout` |
-| MOVE_ONE_STEP | `ExecuteStep` finished | HALT; a failed step counts, FAILED (`ERROR_BLOCKED`) after `max_step_failures` in a row |
+| MOVE_ONE_STEP | `ExecuteStep` finished | HALT; a failed step (or one without progress, see below) counts, FAILED (`ERROR_BLOCKED`) after `max_step_failures` in a row |
 | DONE, FAILED | a new goal | HALT |
 
 - **The step** is `delivery_bot_planner.steps.segment_poses(path, 0, step_size)`. Every plan starts at the robot, so
@@ -44,6 +44,9 @@ goal is reached. The mission manager (#22, multi-stop routes) will live here too
   `accel` and `decel`, plus `yield_time_margin`), grown by `yield_padding`. That capsule is tested against the padded
   footprint at every pose of the step. A track that has been slower than `stationary_speed` for `stationary_timeout`
   is ignored. Static obstacles are the costmap's job, and the next PLAN goes around them.
+- **No progress.** A step that "succeeds" but travelled less than min(`min_step_progress`, half its length) counts
+  as failed. Otherwise a plan that keeps starting with a run shorter than the step controller's tolerance would loop
+  forever: the step succeeds at once, the pose doesn't change, and the next plan is the same (#43).
 - **A new goal or a cancel** first cancels a running `PlanPath` or `ExecuteStep` and waits for its result, so the
   step controller has stopped the robot. A running `/costmap/update` can't be cancelled, so it's awaited. The old
   goal then ends as `ERROR_CANCELLED`, and the new one starts at HALT. A cancel ends in IDLE.
@@ -59,6 +62,7 @@ goal is reached. The mission manager (#22, multi-stop routes) will live here too
 | `step_size` | 0.5 m | |
 | `goal_tolerance` | 0.25 m | position only, when the goal's is 0 |
 | `max_replan_failures`, `max_step_failures` | 3, 3 | in a row |
+| `min_step_progress` | 0.02 m | a step must travel min(this, half its length) |
 | `halt_speed`, `halt_duration` | 0.02 m/s, 0.2 s | |
 | `perceive_topics` | `/scan/filtered`, `/stereo/points`, `/tracked_obstacles` | `[]` waits for nothing |
 | `update_costmap` | true | |

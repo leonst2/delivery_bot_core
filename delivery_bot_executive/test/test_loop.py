@@ -76,7 +76,7 @@ class Run:
         self.x += step.end_s - step.start_s
         self.t += 2.0
         self.do(self.loop.pose(Pose2(self.x, 0.0, 0.0)))
-        return self.do(self.loop.step_done(StepResult(True)))
+        return self.do(self.loop.step_done(StepResult(True, travelled=step.end_s - step.start_s)))
 
     def cycle(self):
         """One full cycle with nothing in the way: halt, perceive, costmap, plan, step."""
@@ -358,6 +358,47 @@ def test_step_failure_replans_then_fails_blocked():
     finish = run.last(Finish)
     assert (finish.error, finish.steps) == (Error.BLOCKED, 0)
     assert 'tracking lost' in finish.message
+
+
+def test_steps_without_progress_fail_blocked():
+    # The planner keeps returning a path whose first run is shorter than the controller's tolerance: the step
+    # "succeeds" without moving, the pose doesn't change, and the next plan is the same (delivery_bot_core#43).
+    micro = PlanResult(True, [Pose2(0.0, 0.0, 0.0), Pose2(0.026, 0.0, 0.0), Pose2(0.026, 0.0, 0.0),
+                              Pose2(-0.5, 0.0, 0.0)], 0.552)
+    run = Run()
+    run.start()
+    for i in range(3):
+        run.halt()
+        run.perceive()
+        run.do(run.loop.costmap_done(True))
+        run.do(run.loop.plan_done(micro))
+        assert round(run.last(ExecuteStep).step.end_s, 9) == 0.026
+        run.do(run.loop.step_done(StepResult(True, travelled=0.0)))
+        assert run.loop.state == (State.HALT if i < 2 else State.FAILED)
+    finish = run.last(Finish)
+    assert (finish.error, finish.steps) == (Error.BLOCKED, 0)
+    assert 'no progress (0.000 m of 0.026 m)' in finish.message
+
+
+def test_short_steps_that_move_count():
+    run = Run()
+    run.start(Goal(Pose2(0.53, 0.0, 0.0), 0.01))
+    run.cycle()
+    run.halt()
+    run.perceive()
+    run.do(run.loop.costmap_done(True))
+    run.do(run.loop.plan_done(straight(0.5, 0.53)))
+    run.do(run.loop.step_done(StepResult(True, travelled=0.02)))  # 0.03 m step, 0.02 m >= half of it
+    assert run.loop.steps == 2
+    assert run.loop.state == State.HALT
+
+
+def test_unknown_travel_is_not_checked():
+    run = Run()
+    run.start()
+    plan_with(run, [])
+    run.do(run.loop.step_done(StepResult(True)))
+    assert run.loop.steps == 1
 
 
 def test_new_goal_during_a_step_cancels_it_and_waits_for_the_result():

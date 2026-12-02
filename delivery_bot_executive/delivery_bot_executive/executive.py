@@ -175,6 +175,7 @@ class Executive(Node):
             goal_tolerance=p('goal_tolerance', d.goal_tolerance),
             max_replan_failures=p('max_replan_failures', d.max_replan_failures),
             max_step_failures=p('max_step_failures', d.max_step_failures),
+            min_step_progress=p('min_step_progress', d.min_step_progress),
             halt_speed=p('halt_speed', d.halt_speed),
             halt_duration=p('halt_duration', d.halt_duration),
             perceive_topics=tuple(t for t in topics if t),
@@ -391,7 +392,8 @@ class Executive(Node):
     def _on_step_result(self, accepted, status, result):
         self._step_request = None
         if accepted and status == GoalStatus.STATUS_SUCCEEDED and result is not None and result.success:
-            self._run(self.loop.step_done(gs.StepResult(True)))
+            travelled = abs(float(result.distance_travelled))
+            self._run(self.loop.step_done(gs.StepResult(True, travelled=travelled)))
             return
         cancelled = status == GoalStatus.STATUS_CANCELED or (
             result is not None and result.error_code == ExecuteStep.Result.ERROR_CANCELLED)

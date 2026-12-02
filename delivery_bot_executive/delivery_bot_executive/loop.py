@@ -50,6 +50,7 @@ class Config:
     goal_tolerance: float = 0.25  # m, when the goal doesn't set one
     max_replan_failures: int = 3  # consecutive failed plans (or costmap updates) before FAILED
     max_step_failures: int = 3  # consecutive failed steps before FAILED
+    min_step_progress: float = 0.02  # m; a step must travel min(this, half its length), else it failed
     halt_speed: float = 0.02  # m/s
     halt_duration: float = 0.2  # s below halt_speed
     perceive_topics: tuple[str, ...] = ('/scan/filtered', '/stereo/points', TRACKS_TOPIC)
@@ -67,6 +68,8 @@ class Config:
     def __post_init__(self):
         if not self.step_size > 0.0:
             raise ValueError('step_size must be > 0')
+        if self.min_step_progress < 0.0:
+            raise ValueError('min_step_progress must be >= 0')
         if self.max_replan_failures < 1 or self.max_step_failures < 1:
             raise ValueError('max_replan_failures and max_step_failures must be >= 1')
         if self.max_speed < 0.0 or not self.accel > 0.0 or not self.decel > 0.0:
@@ -93,6 +96,7 @@ class StepResult:
     ok: bool
     cancelled: bool = False
     message: str = ''
+    travelled: float | None = None  # m driven in the step (odometry), None = unknown
 
 
 # Effects.
@@ -317,6 +321,8 @@ class GridStepLoop:
         self._outstanding = None
         if self._resolve_pending():
             return self._drain()
+        if result.ok and not self._made_progress(result):
+            result = StepResult(False, message=f'no progress ({result.travelled:.3f} m of {self._step_length():.3f} m)')
         if result.ok:
             self.steps += 1
             self._step_failures = 0
@@ -333,6 +339,16 @@ class GridStepLoop:
         return self._drain()
 
     # ---- internals ---------------------------------------------------------------------------------------------
+
+    def _step_length(self) -> float:
+        return 0.0 if self._step is None else self._step.end_s - self._step.start_s
+
+    def _made_progress(self, result: StepResult) -> bool:
+        """A step that "succeeds" without moving (e.g. shorter than the controller's tolerance) is a failed step, so
+        a plan that keeps producing it ends the goal after max_step_failures instead of looping forever."""
+        if result.travelled is None:
+            return True
+        return result.travelled >= min(self.config.min_step_progress, 0.5 * self._step_length())
 
     def _drain(self) -> list:
         effects, self._effects = self._effects, []
