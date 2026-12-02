@@ -35,7 +35,7 @@ their card lands; each package README names its card.
 | `delivery_bot_collision` | C++ | Footprint, exact distance fields, inflation and collision-checking library | #15 |
 | `delivery_bot_geometry` | C++, Rust | SE(2), Reeds-Shepp/Dubins, Ackermann primitives and arc utilities library | #16 |
 | `delivery_bot_planner` | C++, Python | Hybrid-A* planner (PlanPath); smoothing, resampling, step segmentation | #17, #18 |
-| `delivery_bot_step_controller` | Rust | Follows one `step_size` arc and stops *(stub)* | #19 |
+| `delivery_bot_step_controller` | Rust | Step controller (ExecuteStep): follows one `step_size` arc and stops, see its [README](delivery_bot_step_controller/README.md) | #19 |
 | `delivery_bot_safety` | C++ | Emergency stop, command watchdog and gating *(stub)* | #20 |
 | `delivery_bot_executive` | Python | Grid-step executive and mission manager *(stub)* | #21, #22 |
 | `delivery_bot_evaluation` | Python | Metrics, scenarios, benchmarks, reports, record/replay *(stub)* | #23–#27 |
