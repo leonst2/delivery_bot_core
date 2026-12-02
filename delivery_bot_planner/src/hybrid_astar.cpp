@@ -299,6 +299,10 @@ HybridAStar::HybridAStar(std::shared_ptr<const dbc::CollisionChecker> checker, P
   if (!(params_.reverse_penalty >= 1.0) || !(params_.heuristic_weight >= 1.0) || !(params_.cost_sample_step > 0.0)) {
     throw std::invalid_argument("HybridAStar: need reverse_penalty >= 1, heuristic_weight >= 1, cost_sample_step > 0");
   }
+  // The lattice's own runs are whole primitives, so they can't be held to more than one primitive.
+  if (!(params_.min_run_length > 0.0) || params_.min_run_length > params_.motion.arc_length) {
+    throw std::invalid_argument("HybridAStar: need 0 < min_run_length <= primitive arc_length");
+  }
   primitives_ = dbg::make_primitives(params_.motion);
   max_curvature_ = 1.0 / params_.motion.min_turning_radius;
   // The footprint contains a disk of its inscribed radius around the centroid, so in every feasible pose the centroid
