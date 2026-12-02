@@ -41,7 +41,9 @@ callbacks run never changes the output.
 4. **Measure.** The LiDAR sees only an object's near side. Until a track's heading is known, the centre is taken
    `surface_offset` behind the nearest surface on the centroid's bearing. Once the track moves and its velocity is
    certain enough (`heading_min_speed`, `heading_max_velocity_std`), an `object_length` × `object_width` footprint
-   along the heading is fitted to the visible side. When a track switches between the two, its position is shifted
+   along the heading is fitted to the visible side. A side-camera point is the object's nearest ground contact
+   (#33): the centre is taken behind it along the bearing, `surface_offset` while the heading is unknown and as
+   far as the footprint's boundary (half the width side-on, half the length end-on) once it is known. When a track switches between the two, its position is shifted
    by the difference so the switch doesn't look like motion.
 5. **Filter per track.** IMM filter over two constant-velocity Kalman filters: smooth riding
    (`accel_noise_smooth`) and turning (`accel_noise_turning`). The measurements decide which dominates, so straight
@@ -124,7 +126,7 @@ results (worst case over 2, 5 and 8 m/s):
 ## Limitations
 
 - The footprint fit assumes cyclist-sized objects. A much shorter object (a pedestrian) seen by the LiDAR is
-  measured with up to half `object_length` of error along its heading. Side-camera points are unaffected.
+  measured with up to half `object_length` of error along its heading, and so is a side-camera point seen end-on.
 - Velocity needs about a second after confirmation to settle. Before that, predictions are less accurate.
 - The criteria are checked on synthetic data. The check against `/ground_truth/dynamic_objects` in the Unity city
   waits for the scan filter (#9) and a TF source for `map → base_link` (#7, #8; localization's `ground_truth` mode).
