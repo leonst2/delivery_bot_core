@@ -17,6 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         libclang-dev \
         libeigen3-dev \
+        libopencv-dev \
         libtinyxml2-dev \
         netcat-openbsd \
         python3-colcon-common-extensions \

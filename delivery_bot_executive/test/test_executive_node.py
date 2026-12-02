@@ -23,7 +23,8 @@ from delivery_bot_interfaces.action import ExecuteStep, NavigateToGoal, PlanPath
 from delivery_bot_interfaces.msg import GridStepState, TrackedObstacleArray
 
 S = GridStepState
-LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+# Records every transition: a depth-1 subscription can drop states under load.
+STATE_LOG = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
 
 def pose_stamped(x, y, frame='map'):
@@ -53,7 +54,7 @@ class FakeWorld(Node):
         self.points_pub = self.create_publisher(PointCloud2, '/stereo/points', 10)
         self.tracks_pub = self.create_publisher(TrackedObstacleArray, '/tracked_obstacles', 10)
         self.goal_pub = self.create_publisher(PoseStamped, '/goal_pose', 10)
-        self.create_subscription(GridStepState, '/grid_step/state', lambda m: self.states.append(m), LATCHED)
+        self.create_subscription(GridStepState, '/grid_step/state', lambda m: self.states.append(m), STATE_LOG)
         self.create_timer(0.02, self._publish)
         ActionServer(self, PlanPath, '/plan_path', self._plan, callback_group=group)
         ActionServer(self, ExecuteStep, '/execute_step', self._step, callback_group=group,

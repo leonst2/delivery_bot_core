@@ -28,6 +28,7 @@ their card lands; each package README names its card.
 | `delivery_bot_localization` | Rust | Particle-filter localization (MCL) *(stub)* | #8 |
 | `delivery_bot_scan_filter` | C++ | Cleaned scans and obstacle points *(stub)* | #9 |
 | `delivery_bot_stereo` | C++ | Stereo disparity and 3D points *(stub)* | #10 |
+| `delivery_bot_side_vision` | C++ | Moving objects in the side cameras (OpenCV) → `/perception/side_points`, see its [README](delivery_bot_side_vision/README.md) | #33 |
 | `delivery_bot_tracker` | Rust | Dynamic obstacle tracking with prediction, see its [README](delivery_bot_tracker/README.md) | #11 |
 | `delivery_bot_map_server` | Python | Own map format, latched `/map`, `LoadMap` *(stub)* | #12 |
 | `delivery_bot_occupancy` | C++ | Occupancy-grid mapping *(stub)* | #13 |
@@ -81,7 +82,7 @@ C++, Python and **Rust** toolchains. It's based on ros-core instead of ros-base 
 
 | Toolchain | Contents |
 | --- | --- |
-| C++ | build-essential, cmake, gtest (`ament_cmake_gtest`), Eigen, tinyxml2, clang-format, clang-tidy |
+| C++ | build-essential, cmake, gtest (`ament_cmake_gtest`), Eigen, OpenCV 4.6 (`libopencv-dev`), tinyxml2, clang-format, clang-tidy |
 | Python | colcon, pytest (`ament_cmake_pytest`), numpy, ruff |
 | Rust | Rust 1.98.0 (rustfmt, clippy), `cargo-ament-build` 0.1.11, `colcon-cargo` 0.2.0, `colcon-ros-cargo` (pinned commit), libclang |
 | ROS extras | `tf2_msgs`, `rosbag2`, ros2 CLI |

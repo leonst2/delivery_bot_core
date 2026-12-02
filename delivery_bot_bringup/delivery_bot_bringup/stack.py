@@ -31,6 +31,7 @@ NODES = (
               localization_mode='ground_truth'),  # core#8
     StackNode('scan_filter', 'perception', 'delivery_bot_scan_filter', 'scan_filter'),  # core#9
     StackNode('stereo', 'perception', 'delivery_bot_stereo', 'stereo'),  # core#10
+    StackNode('side_vision', 'perception', 'delivery_bot_side_vision', 'side_vision'),  # core#33
     StackNode('tracker', 'perception', 'delivery_bot_tracker', 'tracker'),  # core#11
     StackNode('map_server', 'mapping', 'delivery_bot_map_server', 'map_server'),  # core#12
     StackNode('occupancy', 'mapping', 'delivery_bot_occupancy', 'occupancy'),  # core#13

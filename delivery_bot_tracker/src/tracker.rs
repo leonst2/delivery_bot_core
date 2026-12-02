@@ -101,6 +101,44 @@ fn behind_near_surface(cluster: &Cluster, sensor: [f64; 2], offset: f64) -> [f64
     ]
 }
 
+/// Centre of the object whose nearest ground contact a side camera reported as `point` (#33): along the bearing
+/// from the sensor, as far behind the point as the footprint's boundary is from its centre in that direction. That
+/// is half the width seen side-on and half the length end-on for an `object_length` x `object_width` footprint with
+/// a known heading, and `surface_offset` without one (like a LiDAR cluster).
+pub fn behind_point(
+    point: [f64; 2],
+    sensor: [f64; 2],
+    heading: Option<f64>,
+    p: &Params,
+) -> [f64; 2] {
+    let (dx, dy) = (point[0] - sensor[0], point[1] - sensor[1]);
+    let d = dx.hypot(dy);
+    if d < 1e-9 {
+        return point;
+    }
+    let bearing = [dx / d, dy / d];
+    let offset = heading.map_or(p.surface_offset, |heading| {
+        let (s, c) = heading.sin_cos();
+        let along = (bearing[0] * c + bearing[1] * s).abs();
+        let across = (-bearing[0] * s + bearing[1] * c).abs();
+        let to_end = if along > 1e-9 {
+            p.object_length / 2.0 / along
+        } else {
+            f64::INFINITY
+        };
+        let to_side = if across > 1e-9 {
+            p.object_width / 2.0 / across
+        } else {
+            f64::INFINITY
+        };
+        to_end.min(to_side)
+    });
+    [
+        point[0] + bearing[0] * offset,
+        point[1] + bearing[1] * offset,
+    ]
+}
+
 /// Centre of a `length` x `width` box with the given heading whose visible side produced `points`. Along each box
 /// axis: if the sensor lies beyond the points, the nearest point is on the box face that looks at the sensor, so the
 /// centre is half the box size farther away; otherwise the face along that axis is seen side-on and the centre is the
@@ -170,7 +208,13 @@ impl Tracker {
     ) -> ([f64; 2], f64) {
         let p = &self.params;
         match detection {
-            Detection::Point(point) => (*point, p.point_measurement_noise),
+            Detection::Point(point) => {
+                let heading = track.and_then(|t| t.heading(p));
+                (
+                    behind_point(*point, sensor, heading, p),
+                    p.point_measurement_noise,
+                )
+            }
             Detection::Cluster(cluster) => {
                 let z = match track.and_then(|t| t.heading(p)) {
                     Some(heading) => box_center(
@@ -466,6 +510,25 @@ mod tests {
                 < 1e-9
         );
         assert!(out[0].radius >= Params::default().default_radius);
+    }
+
+    #[test]
+    fn side_points_are_the_near_ground_contact() {
+        let p = Params::default();
+        let sensor = [0.0, 0.0];
+        // Heading unknown: surface_offset behind the point along the bearing.
+        let c = behind_point([5.0, 0.0], sensor, None, &p);
+        assert!((c[0] - (5.0 + p.surface_offset)).abs() < 1e-12 && c[1].abs() < 1e-12);
+        // Seen side-on (riding across the bearing): half the width.
+        let c = behind_point([5.0, 0.0], sensor, Some(std::f64::consts::FRAC_PI_2), &p);
+        assert!((c[0] - (5.0 + p.object_width / 2.0)).abs() < 1e-12);
+        // Seen end-on (riding towards the sensor): half the length.
+        let c = behind_point([5.0, 0.0], sensor, Some(std::f64::consts::PI), &p);
+        assert!((c[0] - (5.0 + p.object_length / 2.0)).abs() < 1e-12);
+        // Oblique: the nearer boundary.
+        let c = behind_point([3.0, 3.0], sensor, Some(0.0), &p);
+        let expected = (p.object_width / 2.0) / std::f64::consts::FRAC_1_SQRT_2;
+        assert!((c[0].hypot(c[1]) - (18.0_f64.sqrt() + expected)).abs() < 1e-9);
     }
 
     #[test]
