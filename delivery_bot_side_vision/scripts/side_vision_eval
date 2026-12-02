@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""side_vision_eval: /perception/side_points against the simulation's ground truth (delivery_bot_core#33).
+
+For checks in the simulation. Detections (base_link) go to map with /ground_truth/odom and are matched greedily
+(closest first, within --match m) to /ground_truth/dynamic_objects. A detection is an object's nearest ground
+contact, so it is compared with the point where the bearing from the camera enters the object's footprint (an
+--object-length x --object-width rectangle along its velocity, as the tracker models it). An object counts as
+expected in a cloud when it is --min-range..--max-range m from a side camera and inside its field of view. Prints:
+
+- recall: expected (object, cloud) pairs detected in that cloud or the next one ("within 2 perception cycles")
+- ground position error of matched detections up to --error-range m (median, p95, max)
+- false detections (not within --match m of any object, expected or not) per minute
+- clouds per second
+
+  ros2 run delivery_bot_side_vision side_vision_eval --duration 60 --ros-args -p use_sim_time:=true
+
+Uses ground truth, so it is evaluation only: the stack never reads these topics.
+"""
+
+import argparse
+import bisect
+import math
+import struct
+import sys
+
+from nav_msgs.msg import Odometry
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import PointCloud2
+
+from delivery_bot_interfaces.msg import TrackedObstacleArray
+
+# Side cameras in base_link (URDF): x, y, yaw.
+CAMERAS = ((0.5326, 0.1575, 0.3787), (0.5326, -0.1575, -0.3787))
+
+
+def seconds(stamp):
+    return stamp.sec + stamp.nanosec * 1e-9
+
+
+def yaw_of(q):
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+def cloud_points(msg):
+    offsets = {f.name: f.offset for f in msg.fields}
+    out = []
+    for i in range(msg.width * msg.height):
+        base = i * msg.point_step
+        x = struct.unpack_from('<f', msg.data, base + offsets['x'])[0]
+        y = struct.unpack_from('<f', msg.data, base + offsets['y'])[0]
+        out.append((x, y))
+    return out
+
+
+def nearest(times, values, t, tolerance):
+    i = bisect.bisect_left(times, t)
+    best = None
+    for j in (i - 1, i):
+        if 0 <= j < len(times) and abs(times[j] - t) <= tolerance:
+            if best is None or abs(times[j] - t) < abs(times[best] - t):
+                best = j
+    return None if best is None else values[best]
+
+
+def percentile(values, p):
+    if not values:
+        return float('nan')
+    s = sorted(values)
+    return s[min(len(s) - 1, int(round(p / 100.0 * (len(s) - 1))))]
+
+
+class Eval(Node):
+    def __init__(self, args):
+        super().__init__('side_vision_eval')
+        self.args = args
+        self.odom_t, self.odom = [], []
+        self.truth_t, self.truth = [], []
+        self.clouds = []  # (stamp, [(x, y) in base_link])
+        self.create_subscription(Odometry, '/ground_truth/odom', self.on_odom, 50)
+        self.create_subscription(TrackedObstacleArray, '/ground_truth/dynamic_objects', self.on_truth, 20)
+        self.create_subscription(PointCloud2, '/perception/side_points', self.on_cloud, qos_profile_sensor_data)
+
+    def on_odom(self, msg):
+        p = msg.pose.pose
+        self.odom_t.append(seconds(msg.header.stamp))
+        self.odom.append((p.position.x, p.position.y, yaw_of(p.orientation)))
+
+    def on_truth(self, msg):
+        self.truth_t.append(seconds(msg.header.stamp))
+        self.truth.append([(o.id, o.position.x, o.position.y, o.velocity.x, o.velocity.y) for o in msg.obstacles])
+
+    def on_cloud(self, msg):
+        self.clouds.append((seconds(msg.header.stamp), cloud_points(msg)))
+
+    def camera_view(self, pose, x, y):
+        """(range, camera position in map) of the nearest side camera whose field of view contains (x, y)."""
+        rx, ry, ryaw = pose
+        c, s = math.cos(ryaw), math.sin(ryaw)
+        bx, by = c * (x - rx) + s * (y - ry), -s * (x - rx) + c * (y - ry)  # base_link
+        best = None
+        for cx, cy, cyaw in CAMERAS:
+            dx, dy = bx - cx, by - cy
+            r = math.hypot(dx, dy)
+            bearing = math.remainder(math.atan2(dy, dx) - cyaw, 2.0 * math.pi)
+            if self.args.min_range <= r <= self.args.max_range and abs(bearing) <= self.args.hfov / 2.0 - 0.05:
+                if best is None or r < best[0]:
+                    best = (r, (rx + c * cx - s * cy, ry + s * cx + c * cy))
+        return best
+
+    def expected(self, pose, x, y):
+        view = self.camera_view(pose, x, y)
+        return None if view is None else view[0]
+
+    def contact(self, pose, x, y, vx, vy):
+        """Where the bearing from the (nearest) camera enters the object's footprint."""
+        view = self.camera_view(pose, x, y)
+        if view is None:
+            rx, ry, _ = pose
+            camera = (rx, ry)
+        else:
+            camera = view[1]
+        dx, dy = x - camera[0], y - camera[1]
+        d = math.hypot(dx, dy)
+        if d < 1e-9:
+            return x, y
+        ux, uy = dx / d, dy / d
+        if math.hypot(vx, vy) > 0.3:
+            h = math.atan2(vy, vx)
+            along, across = abs(ux * math.cos(h) + uy * math.sin(h)), abs(-ux * math.sin(h) + uy * math.cos(h))
+            t = min(self.args.object_length / 2 / along if along > 1e-9 else math.inf,
+                    self.args.object_width / 2 / across if across > 1e-9 else math.inf)
+        else:
+            t = self.args.object_width / 2
+        return x - t * ux, y - t * uy
+
+    def report(self):
+        a = self.args
+        detected_in = []  # per cloud: set of matched object ids
+        expected_in = []  # per cloud: {id: range}
+        errors, false_count, used = [], 0, 0
+        for stamp, points in sorted(self.clouds):
+            pose = nearest(self.odom_t, self.odom, stamp, 0.05)
+            objects = nearest(self.truth_t, self.truth, stamp, 0.06)
+            if pose is None or objects is None:
+                continue
+            used += 1
+            rx, ry, ryaw = pose
+            c, s = math.cos(ryaw), math.sin(ryaw)
+            dets = [(rx + c * px - s * py, ry + s * px + c * py) for px, py in points]
+            contacts = {oid: self.contact(pose, ox, oy, vx, vy) for oid, ox, oy, vx, vy in objects}
+            pairs = sorted(
+                (math.hypot(dx - contacts[oid][0], dy - contacts[oid][1]), di, oid, ox, oy)
+                for di, (dx, dy) in enumerate(dets) for oid, ox, oy, _, _ in objects)
+            taken_d, taken_o, matched = set(), set(), set()
+            for dist, di, oid, ox, oy in pairs:
+                if dist > a.match or di in taken_d or oid in taken_o:
+                    continue
+                taken_d.add(di)
+                taken_o.add(oid)
+                matched.add(oid)
+                r = self.expected(pose, ox, oy)
+                if r is not None and r <= a.error_range:
+                    errors.append(dist)
+            false_count += len(dets) - len(taken_d)
+            detected_in.append(matched)
+            expected_in.append(
+                {oid: r for oid, ox, oy, _, _ in objects if (r := self.expected(pose, ox, oy)) is not None})
+            if a.verbose:
+                def base(x, y, c=c, s=s, rx=rx, ry=ry):
+                    return c * (x - rx) + s * (y - ry), -s * (x - rx) + c * (y - ry)
+                exp = ' '.join(
+                    f'{oid}@({base(*contacts[oid])[0]:.2f},{base(*contacts[oid])[1]:.2f}) r{expected_in[-1][oid]:.1f}'
+                    for oid, ox, oy, _, _ in objects if oid in expected_in[-1])
+                det = ' '.join(f'({px:.2f},{py:.2f})' for px, py in points)
+                print(f'{stamp:.2f} expected [{exp}] detected [{det}] matched {sorted(matched)}')
+        hits = total = 0
+        for k, exp in enumerate(expected_in):
+            for oid in exp:
+                total += 1
+                window = detected_in[k] | (detected_in[k + 1] if k + 1 < len(detected_in) else set())
+                hits += oid in window
+        span = (self.clouds[-1][0] - self.clouds[0][0]) if len(self.clouds) > 1 else 0.0
+        print(f'clouds: {len(self.clouds)} ({used} with ground truth), {len(self.clouds) / span if span else 0:.1f} Hz')
+        print(f'recall within 2 cycles: {hits}/{total} = {100.0 * hits / total if total else float("nan"):.1f} %')
+        print(f'ground error up to {a.error_range} m: median {percentile(errors, 50):.3f} m, '
+              f'p95 {percentile(errors, 95):.3f} m, max {max(errors) if errors else float("nan"):.3f} m '
+              f'({len(errors)} matches)')
+        print(f'false detections: {false_count} ({60.0 * false_count / span if span else 0:.2f} per minute)')
+        return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--duration', type=float, default=60.0, help='sim seconds to record')
+    parser.add_argument('--min-range', type=float, default=2.0)
+    parser.add_argument('--max-range', type=float, default=10.0)
+    parser.add_argument('--error-range', type=float, default=8.0)
+    parser.add_argument('--hfov', type=float, default=1.2, help='rad, horizontal field of view of the side cameras')
+    parser.add_argument('--match', type=float, default=1.0, help='m, max detection-to-object distance')
+    parser.add_argument('--object-length', type=float, default=1.8, help='m, footprint along the velocity')
+    parser.add_argument('--object-width', type=float, default=0.6, help='m, footprint across the velocity')
+    parser.add_argument('--verbose', action='store_true', help='print every cloud: expected objects and detections')
+    args = parser.parse_args(rclpy.utilities.remove_ros_args(sys.argv)[1:])
+    rclpy.init()
+    node = Eval(args)
+    start = None
+    while rclpy.ok():
+        rclpy.spin_once(node, timeout_sec=0.1)
+        now = node.get_clock().now().nanoseconds * 1e-9
+        if now > 0.0:
+            start = now if start is None else start
+            if now - start >= args.duration:
+                break
+    code = node.report()
+    node.destroy_node()
+    rclpy.try_shutdown()
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())
