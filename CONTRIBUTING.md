@@ -5,8 +5,9 @@
 The stack is written by us. Only ROS 2 core may be used:
 
 - **Allowed:** rclcpp, rclpy, rclrs, the standard message packages, launch, colcon, rosbag2, the Unity ROS-TCP bridge,
-  RViz as an optional debug viewer, and general-purpose libraries such as Eigen, tinyxml2, numpy, serde and nalgebra.
-- **Not allowed:** Nav2, slam_toolbox, AMCL, map_server, robot_state_publisher, kdl_parser or OpenCV algorithms.
+  RViz as an optional debug viewer, and general-purpose libraries such as Eigen, tinyxml2, numpy, serde, nalgebra and
+  OpenCV. Image processing uses OpenCV rather than own implementations of standard vision algorithms.
+- **Not allowed:** Nav2, slam_toolbox, AMCL, map_server, robot_state_publisher or kdl_parser.
   The dev image build fails if one of these packages is present (`docker/check_forbidden_packages.sh`).
 
 Add dependencies to `docker/Dockerfile` and the package's `package.xml`, never through `rosdep install`.

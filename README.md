@@ -81,7 +81,7 @@ C++, Python and **Rust** toolchains. It's based on ros-core instead of ros-base 
 
 | Toolchain | Contents |
 | --- | --- |
-| C++ | build-essential, cmake, gtest (`ament_cmake_gtest`), Eigen, tinyxml2, clang-format, clang-tidy |
+| C++ | build-essential, cmake, gtest (`ament_cmake_gtest`), Eigen, OpenCV 4.6 (`libopencv-dev`), tinyxml2, clang-format, clang-tidy |
 | Python | colcon, pytest (`ament_cmake_pytest`), numpy, ruff |
 | Rust | Rust 1.98.0 (rustfmt, clippy), `cargo-ament-build` 0.1.11, `colcon-cargo` 0.2.0, `colcon-ros-cargo` (pinned commit), libclang |
 | ROS extras | `tf2_msgs`, `rosbag2`, ros2 CLI |
