@@ -31,7 +31,7 @@ from . import loop as gs
 from .planar_tf import PlanarTf, yaw_from_quaternion
 from .yield_check import Footprint, Track
 
-SENSOR_TYPES = {'/scan/filtered': LaserScan, '/stereo/points': PointCloud2}
+SENSOR_TYPES = {'/scan/filtered': LaserScan, '/stereo/points': PointCloud2, '/perception/side_points': PointCloud2}
 DEFAULT_PERCEIVE_TOPICS = ['/scan/filtered', '/stereo/points', gs.TRACKS_TOPIC]
 LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 TF_STATIC = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
