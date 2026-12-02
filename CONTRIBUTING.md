@@ -21,7 +21,7 @@ instead of waiting for another card.
 
 | Language | Used for | Packages |
 | --- | --- | --- |
-| **C++** (rclcpp) | Compute-heavy work: URDF/TF, scan and stereo processing, mapping, costmaps, collision checks, geometry, planning, safety | description_publisher, scan_filter, stereo, occupancy, costmap, collision, geometry, planner, safety |
+| **C++** (rclcpp) | Compute-heavy work: URDF/TF, scan, stereo and side-camera processing, mapping, costmaps, collision checks, geometry, planning, safety | description_publisher, scan_filter, stereo, side_vision, occupancy, costmap, collision, geometry, planner, safety |
 | **Rust** (rclrs) | Estimation and control loops: odometry/EKF, localization, tracking, step control | odometry, localization, tracker, step_controller |
 | **Python** (rclpy) | Orchestration and evaluation: launch, health, map I/O, executive, visualization, benchmarks | bringup, map_server, executive, viz, evaluation |
 

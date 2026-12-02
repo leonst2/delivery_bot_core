@@ -28,6 +28,7 @@ their card lands; each package README names its card.
 | `delivery_bot_localization` | Rust | Particle-filter localization (MCL) *(stub)* | #8 |
 | `delivery_bot_scan_filter` | C++ | Cleaned scans and obstacle points *(stub)* | #9 |
 | `delivery_bot_stereo` | C++ | Stereo disparity and 3D points *(stub)* | #10 |
+| `delivery_bot_side_vision` | C++ | Moving objects in the side cameras (OpenCV) → `/perception/side_points`, see its [README](delivery_bot_side_vision/README.md) | #33 |
 | `delivery_bot_tracker` | Rust | Dynamic obstacle tracking with prediction, see its [README](delivery_bot_tracker/README.md) | #11 |
 | `delivery_bot_map_server` | Python | Own map format, latched `/map`, `LoadMap` *(stub)* | #12 |
 | `delivery_bot_occupancy` | C++ | Occupancy-grid mapping *(stub)* | #13 |
