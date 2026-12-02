@@ -7,8 +7,16 @@
   <maintainer email="leonstiffel@gmail.com">Leon Stiffel</maintainer>
   <license>Proprietary</license>
 
+  <exec_depend>action_msgs</exec_depend>
   <exec_depend>delivery_bot_bringup</exec_depend>
+  <exec_depend>delivery_bot_interfaces</exec_depend>
+  <exec_depend>delivery_bot_planner</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>tf2_msgs</exec_depend>
 
   <test_depend>python3-pytest</test_depend>
 

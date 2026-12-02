@@ -37,7 +37,7 @@ their card lands; each package README names its card.
 | `delivery_bot_planner` | C++, Python | Hybrid-A* planner (PlanPath); smoothing, resampling, step segmentation | #17, #18 |
 | `delivery_bot_step_controller` | Rust | Step controller (ExecuteStep): follows one `step_size` arc and stops, see its [README](delivery_bot_step_controller/README.md) | #19 |
 | `delivery_bot_safety` | C++ | Emergency stop, command watchdog and gating *(stub)* | #20 |
-| `delivery_bot_executive` | Python | Grid-step executive and mission manager *(stub)* | #21, #22 |
+| `delivery_bot_executive` | Python | Grid-step executive (NavigateToGoal), see its [README](delivery_bot_executive/README.md); mission manager *(not started)* | #21, #22 |
 | `delivery_bot_evaluation` | Python | Metrics, scenarios, benchmarks, reports, record/replay *(stub)* | #23–#27 |
 
 The description package is called `delivery_bot`, not `delivery_bot_description`, because the URDF refers to its
