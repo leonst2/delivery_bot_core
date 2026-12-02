@@ -28,6 +28,16 @@ constexpr double kImageStaleSeconds = 1.0;
 
 std::int64_t to_ns(const builtin_interfaces::msg::Time & stamp) { return rclcpp::Time(stamp).nanoseconds(); }
 
+std::string describe(const std::vector<std::string> & cameras, bool require_halted)
+{
+  std::string text = "side_vision: cameras";
+  for (const auto & name : cameras) {
+    text += " " + name;
+  }
+  text += require_halted ? ", detecting while /grid_step/state is not MOVE_ONE_STEP" : ", detecting always";
+  return text;
+}
+
 std::string strip(const std::string & frame) { return !frame.empty() && frame[0] == '/' ? frame.substr(1) : frame; }
 
 Eigen::Isometry3d to_isometry(const geometry_msgs::msg::Transform & t)
@@ -48,13 +58,7 @@ SideVisionNode::SideVisionNode(const rclcpp::NodeOptions & options)
   const auto names = read_parameters();
   create_cameras(names);
   create_interfaces();
-  std::string cams;
-  for (const auto & name : names) {
-    cams += " " + name;
-  }
-  RCLCPP_INFO(
-    get_logger(), "side_vision: cameras%s, %s", cams.c_str(),
-    require_halted_ ? "detecting while /grid_step/state is not MOVE_ONE_STEP" : "detecting always");
+  RCLCPP_INFO(get_logger(), "%s", describe(names, require_halted_).c_str());
 }
 
 std::vector<std::string> SideVisionNode::read_parameters()

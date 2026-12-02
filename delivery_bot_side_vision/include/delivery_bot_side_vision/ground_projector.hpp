@@ -31,7 +31,7 @@ class GroundProjector
 {
 public:
   // base_from_optical: the camera's optical frame (z forward, x right, y down) in base_link.
-  GroundProjector(CameraModel model, const Eigen::Isometry3d & base_from_optical, GroundProjectorParams params);
+  GroundProjector(CameraModel model, Eigen::Isometry3d base_from_optical, GroundProjectorParams params);
 
   // The ground point (base_link) seen at `pixel` (pixel-edge coordinates as in Blob::contact), or nullopt if the
   // ray doesn't hit the ground or the point is outside [min_range, max_range].

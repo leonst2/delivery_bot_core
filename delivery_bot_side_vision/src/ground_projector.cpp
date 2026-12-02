@@ -22,10 +22,9 @@ CameraModel CameraModel::from_camera_info(const std::array<double, 9> & k, const
   return model;
 }
 
-GroundProjector::GroundProjector(
-  CameraModel model, const Eigen::Isometry3d & base_from_optical, GroundProjectorParams params)
+GroundProjector::GroundProjector(CameraModel model, Eigen::Isometry3d base_from_optical, GroundProjectorParams params)
 : model_(std::move(model)),
-  base_from_optical_(base_from_optical),
+  base_from_optical_(std::move(base_from_optical)),
   params_(params)
 {
 }

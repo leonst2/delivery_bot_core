@@ -52,7 +52,7 @@ TEST(MotionDetector, NeedsThreeFrames)
   EXPECT_FALSE(detector.add(scene.frame(kDt, movers), kDtNs).has_value());
   const auto detection = detector.add(scene.frame(2 * kDt, movers), 2 * kDtNs);
   ASSERT_TRUE(detection.has_value());
-  EXPECT_EQ(detection.value().stamp, kDtNs);  // the middle frame
+  EXPECT_EQ(detection.value_or(Detection{}).stamp, kDtNs);  // the middle frame
 }
 
 class Ranges : public ::testing::TestWithParam<double>
@@ -67,11 +67,11 @@ TEST_P(Ranges, CrossingObjectIsFoundAtItsGroundPosition)
   const auto mover = crossing(range);
   const auto detection = run(detector, scene, {mover});
   ASSERT_TRUE(detection.has_value());
-  ASSERT_EQ(detection.value().blobs.size(), 1U) << "range " << range;
-  const auto point = projector().project(detection.value().blobs[0].contact);
+  ASSERT_EQ(detection.value_or(Detection{}).blobs.size(), 1U) << "range " << range;
+  const auto point = projector().project(detection.value_or(Detection{}).blobs[0].contact);
   ASSERT_TRUE(point.has_value());
   const Eigen::Vector3d truth = mover.start + (kDt * mover.velocity);  // middle frame
-  const double error = (point.value().head<2>() - truth.head<2>()).norm();
+  const double error = (point.value_or(Eigen::Vector3d::Zero()).head<2>() - truth.head<2>()).norm();
   // The card asks for < 0.5 m up to 8 m. One pixel is ~0.13 m on the ground at 5 m, ~0.33 m at 8 m and ~0.5 m
   // at 10 m (camera 0.42 m above the ground, f = 470 px).
   double tolerance = 1.0;
@@ -92,11 +92,11 @@ TEST(MotionDetector, TwoObjectsInFixedOrder)
   synthetic::Scene scene;
   const auto detection = run(detector, scene, {crossing(9.0, 4.0, 0.25), crossing(4.0, -3.0, -0.3)});
   ASSERT_TRUE(detection.has_value());
-  ASSERT_EQ(detection.value().blobs.size(), 2U);
+  ASSERT_EQ(detection.value_or(Detection{}).blobs.size(), 2U);
   // Sorted by bottom edge: the farther object (higher in the image) first.
   EXPECT_LT(
-    detection.value().blobs[0].box.y + detection.value().blobs[0].box.height,
-    detection.value().blobs[1].box.y + detection.value().blobs[1].box.height);
+    detection.value_or(Detection{}).blobs[0].box.y + detection.value_or(Detection{}).blobs[0].box.height,
+    detection.value_or(Detection{}).blobs[1].box.y + detection.value_or(Detection{}).blobs[1].box.height);
 }
 
 TEST(MotionDetector, StaticSceneWithNoiseGivesNothing)
@@ -106,7 +106,7 @@ TEST(MotionDetector, StaticSceneWithNoiseGivesNothing)
   for (int i = 0; i < 50; ++i) {
     const auto detection = detector.add(scene.frame(i * kDt, {}, 4.0), i * kDtNs);
     if (detection) {
-      EXPECT_TRUE(detection.value().blobs.empty()) << "frame " << i;
+      EXPECT_TRUE(detection.value_or(Detection{}).blobs.empty()) << "frame " << i;
     }
   }
 }
@@ -117,7 +117,7 @@ TEST(MotionDetector, ParkedObjectGivesNothing)
   synthetic::Scene scene;
   const auto detection = run(detector, scene, {crossing(5.0, 0.0)}, 10);
   ASSERT_TRUE(detection.has_value());
-  EXPECT_TRUE(detection.value().blobs.empty());
+  EXPECT_TRUE(detection.value_or(Detection{}).blobs.empty());
 }
 
 TEST(MotionDetector, TinyBlobsAreRejected)
@@ -128,7 +128,7 @@ TEST(MotionDetector, TinyBlobsAreRejected)
   synthetic::Scene scene;
   const auto detection = run(detector, scene, {crossing(9.0)});
   ASSERT_TRUE(detection.has_value());
-  EXPECT_TRUE(detection.value().blobs.empty());
+  EXPECT_TRUE(detection.value_or(Detection{}).blobs.empty());
 }
 
 TEST(MotionDetector, ResetForgetsTheHistory)
@@ -165,8 +165,8 @@ TEST(MotionDetector, Deterministic)
   const auto a = detect();
   const auto b = detect();
   ASSERT_TRUE(a.has_value() && b.has_value());
-  const auto & first = a.value().blobs;
-  const auto & second = b.value().blobs;
+  const auto first = a.value_or(Detection{}).blobs;
+  const auto second = b.value_or(Detection{}).blobs;
   ASSERT_EQ(first.size(), second.size());
   for (std::size_t i = 0; i < first.size(); ++i) {
     EXPECT_EQ(first[i].box, second[i].box);
@@ -188,6 +188,7 @@ TEST(MotionDetector, FastEnough)
   MotionDetector detector{DetectorParams{}};
   synthetic::Scene scene;
   std::vector<cv::Mat> frames;
+  frames.reserve(20);
   for (int i = 0; i < 20; ++i) {
     frames.push_back(scene.frame(i * kDt, {crossing(5.0)}));
   }
@@ -200,17 +201,22 @@ TEST(MotionDetector, FastEnough)
   EXPECT_LT(per_frame, 0.05);  // >= 20 Hz; the card needs >= 5 Hz per camera
 }
 
+void expect_round_trip(double range, double bearing)
+{
+  const Eigen::Vector3d truth = synthetic::ground_point(range, bearing);
+  const auto pixel = synthetic::project({truth})[0];
+  const auto point = projector().project(cv::Point2d(pixel.x + 0.5, pixel.y + 0.5));  // centre -> edge coords
+  ASSERT_TRUE(point.has_value()) << range << " " << bearing;
+  const Eigen::Vector3d found = point.value_or(Eigen::Vector3d::Ones());
+  EXPECT_NEAR((found.head<2>() - truth.head<2>()).norm(), 0.0, 1e-6);
+  EXPECT_EQ(found.z(), 0.0);
+}
+
 TEST(GroundProjector, PixelsBackToTheirGroundPoints)
 {
-  const auto projector_ = projector();
   for (const double range : {2.5, 5.0, 10.0}) {
     for (const double bearing : {-0.4, 0.0, 0.4}) {
-      const Eigen::Vector3d truth = synthetic::ground_point(range, bearing);
-      const auto pixel = synthetic::project({truth})[0];
-      const auto point = projector_.project(cv::Point2d(pixel.x + 0.5, pixel.y + 0.5));  // centre -> edge coords
-      ASSERT_TRUE(point.has_value()) << range << " " << bearing;
-      EXPECT_NEAR((point.value().head<2>() - truth.head<2>()).norm(), 0.0, 1e-6);
-      EXPECT_EQ(point.value().z(), 0.0);
+      expect_round_trip(range, bearing);
     }
   }
 }
@@ -234,7 +240,7 @@ TEST(GroundProjector, DistortionIsUsed)
   const auto a = projector().project(corner);
   const auto b = distorted.project(corner);
   ASSERT_TRUE(a.has_value() && b.has_value());
-  EXPECT_GT((a.value() - b.value()).norm(), 0.05);
+  EXPECT_GT((a.value_or(Eigen::Vector3d::Zero()) - b.value_or(Eigen::Vector3d::Ones())).norm(), 0.05);
 }
 
 }  // namespace

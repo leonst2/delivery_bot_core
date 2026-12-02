@@ -46,7 +46,7 @@ protected:
   }
   static void TearDownTestSuite() { rclcpp::shutdown(); }
 
-  void start(bool require_halted, bool with_info = true, std::vector<std::string> cameras = {"left", "right"})
+  void start(bool require_halted, bool with_info = true, const std::vector<std::string> & cameras = {"left", "right"})
   {
     // Intra-process: 0.7 MB images over best-effort DDS could be dropped in a busy test run.
     rclcpp::NodeOptions options;
@@ -147,7 +147,7 @@ protected:
     msg.width = static_cast<std::uint32_t>(frame.cols);
     msg.encoding = "rgb8";
     msg.step = static_cast<std::uint32_t>(frame.cols * 3);
-    msg.data.resize(msg.step * msg.height);
+    msg.data.resize(static_cast<std::size_t>(msg.step) * msg.height);
     std::memcpy(msg.data.data(), frame.data, msg.data.size());
     return msg;
   }
@@ -192,7 +192,7 @@ std::vector<Eigen::Vector3d> points(const PointCloud2 & cloud)
   std::vector<Eigen::Vector3d> out;
   for (std::uint32_t i = 0; i < cloud.width; ++i) {
     std::array<float, 3> xyz{};
-    std::memcpy(xyz.data(), &cloud.data[i * cloud.point_step], sizeof(xyz));
+    std::memcpy(xyz.data(), &cloud.data[static_cast<std::size_t>(i) * cloud.point_step], sizeof(xyz));
     out.emplace_back(xyz[0], xyz[1], xyz[2]);
   }
   return out;
@@ -217,9 +217,20 @@ TEST_F(SideVisionNodeTest, NothingWhileMovingThenOneCloudPerStampAfterTheHalt)
   EXPECT_EQ(rclcpp::Time(clouds_[0].header.stamp).nanoseconds(), kStart + (6 * kDt));
   EXPECT_EQ(rclcpp::Time(clouds_[1].header.stamp).nanoseconds(), kStart + (7 * kDt));
   EXPECT_EQ(clouds_[0].header.frame_id, "base_link");
+}
+
+TEST_F(SideVisionNodeTest, PointIsTheGroundContactInBaseLink)
+{
+  start(true);
+  publish_state(GridStepState::HALT, kStart);
+  for (int i = 0; i < 3; ++i) {
+    publish_frames(i, kStart + (i * kDt));
+  }
+  spin_until([this] { return !clouds_.empty(); });
+  ASSERT_EQ(clouds_.size(), 1U);
   const auto found = points(clouds_[0]);
-  ASSERT_EQ(found.size(), 1U);  // the right camera sees nothing
-  const Eigen::Vector3d truth = mover_.start + (0.6 * mover_.velocity);
+  ASSERT_EQ(found.size(), 1U);                                           // the right camera sees nothing
+  const Eigen::Vector3d truth = mover_.start + (0.1 * mover_.velocity);  // middle frame
   EXPECT_LT((found[0].head<2>() - truth.head<2>()).norm(), 0.2);
 }
 
