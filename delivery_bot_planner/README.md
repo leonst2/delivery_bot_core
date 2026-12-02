@@ -31,11 +31,15 @@ direction, so the result encodes it:
 - The poses are spaced uniformly within each direction run (a stretch without a cusp), at most `path_resolution`
   apart. Both ends of every run are poses, so **at a cusp the pose appears twice**: split the runs there.
 - The yaw is the robot heading: in a reverse run the poses move against it.
+- Every run is at least `min_run_length` (0.25 m) long, unless the whole path is shorter (#43). A run of a few
+  centimetres before a cusp is a step the robot can't drive: the step controller counts it as done within its 0.05 m
+  tolerance without moving, and a re-plan from the same pose returns the same path. The executive also fails such
+  steps (`min_step_progress`, #21), so the step controller itself is unchanged.
 
 A path ends exactly on the goal when a Reeds-Shepp shot reaches it, otherwise within `goal_xy_tolerance` /
 `goal_yaw_tolerance` (see below). The result also reports `cost` (of the final path), `length`, `max_curvature` and
-`min_clearance` (a lower bound of the footprint's distance to the nearest obstacle); the node logs them with the cost
-before smoothing and the smoothing time.
+`min_clearance` (a lower bound of the footprint's distance to the nearest obstacle); the node logs them with the shortest run, the
+cost before smoothing and the smoothing time.
 
 ## Algorithm
 
@@ -53,7 +57,10 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   narrower than the robot. Reeds-Shepp only within `rs_heuristic_radius` of the goal. Cached per goal cell.
 - **Reaching the goal:** obstacle-checked Reeds-Shepp shots every `analytic_every` expansions and at every expansion
   within `analytic_radius`; lattice nodes within the goal tolerance. Both go into the open list as goal candidates with
-  their full cost, so the search ends when the cheapest candidate is cheaper than everything still open.
+  their full cost, so the search ends when the cheapest candidate is cheaper than everything still open. The shortest
+  Reeds-Shepp word can contain a run of a few centimetres; then the shortest candidate without a run below
+  `min_run_length` (counting the motion that reached the node) is taken instead. Lattice motions are whole 0.5 m
+  primitives, so the search itself never makes short runs.
 - **Determinism:** the open list is ordered by (f, h, insertion order), no hash-table order reaches the result, and
   everything is built with `-ffp-contract=off`: the same inputs give a byte-identical path, on ARM64 and x86_64.
 - **Re-plans:** if the goal is unchanged and the robot is within 0.3 m and 15° of the previous path, the node joins
@@ -67,8 +74,10 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   between them if it lowers the planner's cost (junction penalties included) and passes the swept check, refined at the
   path's start and end as in the search. Up to `smooth.passes` passes. The curves only use 0 and ±1/R_min, so the
   curvature limit holds exactly, the result is still constant-curvature segments (re-plan reuse works on it), and the
-  start and end poses don't move. A cusp only goes away when the path without it is cheaper.
-- **Validation** (`path_metrics.hpp`): |κ| ≤ 1/R_min and the refined swept check over the whole path. The node falls
+  start and end poses don't move. A cusp only goes away when the path without it is cheaper. A shortcut that would
+  leave a run below `min_run_length` around it is not taken.
+- **Validation** (`path_metrics.hpp`): |κ| ≤ 1/R_min, no run shorter than `min_run_length`, and the refined swept check
+  over the whole path. The node falls
   back to the unsmoothed path with a WARN if the smoothed one fails (it shouldn't: every shortcut is checked).
 - **Resampling** (`resample.hpp`): uniform per direction run, as described under Paths.
 - **Steps** (`delivery_bot_planner/steps.py`, for the executive #21): `segment(path, start_s, step_size)` returns a
@@ -94,6 +103,7 @@ Hybrid-A* over (x, y, heading bin, driving direction):
 | `steering_penalty`, `steering_change_penalty`, `cost_weight` | 0.05, 0.2, 1.0 | |
 | `heuristic_weight` | 1.5 | |
 | `goal_xy_tolerance`, `goal_yaw_tolerance` | 0.2 m, 0.1 rad | |
+| `min_run_length` | 0.25 m | shortest direction run of a path (> the step controller's 0.05 m tolerance, ≤ one primitive) |
 | `smooth.enabled`, `smooth.window`, `smooth.passes` | true, 24, 3 | smoothing |
 
 ## Tests and tuning
