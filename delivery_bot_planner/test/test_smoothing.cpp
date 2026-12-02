@@ -2,6 +2,8 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -144,4 +146,33 @@ TEST(Smoothing, Params)
   for (const auto & seg : forward_path.segments()) {
     EXPECT_GT(seg.length, 0.0);
   }
+}
+
+TEST(Smoothing, NoMicroRunsOnTheBenchmarkQuery)
+{
+  // #43: in the benchmark's city maps, this query produced a 0.178 m run before the cusp (from a Reeds-Shepp shot),
+  // and smoothing another query left a 0.207 m one: steps the robot can't drive. The query is planned and smoothed on
+  // every benchmark map; where it is plannable, neither path may have a run below min_run_length.
+  const dbg::Pose2 start{86.12, 40.51, 1.791};
+  const dbg::Pose2 goal{22.88, 84.64, -1.725};
+  int planned = 0;
+  for (std::uint32_t seed = 100; seed < 104; ++seed) {
+    auto checker = std::make_shared<const delivery_bot_collision::CollisionChecker>(
+      dbp::test::city(seed), delivery_bot_collision::FootprintParams{}.make());
+    if (checker->in_collision(start) || checker->in_collision(goal)) {
+      continue;
+    }
+    dbp::HybridAStar planner(checker);
+    const auto result = planner.plan(start, goal);
+    if (result.error != dbp::PlanError::kNone) {
+      continue;
+    }
+    ++planned;
+    const double min_run = planner.params().min_run_length;
+    EXPECT_FALSE(dbp::has_short_run(result.path.segments(), min_run, true)) << "seed " << seed;
+    const dbg::Path smoothed = dbp::smooth(planner, result.path);
+    EXPECT_FALSE(dbp::has_short_run(smoothed.segments(), min_run, true)) << "seed " << seed;
+    EXPECT_TRUE(dbp::validate(planner.checker(), smoothed, kRMin, min_run)) << "seed " << seed;
+  }
+  EXPECT_GE(planned, 1);
 }

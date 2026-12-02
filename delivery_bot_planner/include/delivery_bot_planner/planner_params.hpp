@@ -37,6 +37,9 @@ struct PlannerParams
   // to obstacles they mostly collide). The path then ends within the tolerance instead of on the goal.
   double goal_xy_tolerance{0.2};   // m
   double goal_yaw_tolerance{0.1};  // rad
+  // Every direction run of a path is at least this long (m), unless the whole path is shorter (#43): a run of a few
+  // centimetres is a step the robot can't drive (the step controller's tolerance is 0.05 m). At most arc_length.
+  double min_run_length{0.25};
   std::size_t max_expansions{2000000};
 };
 

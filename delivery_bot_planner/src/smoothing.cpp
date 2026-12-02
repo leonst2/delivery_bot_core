@@ -1,12 +1,14 @@
 #include "delivery_bot_planner/smoothing.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <stdexcept>
 #include <vector>
 
 #include "delivery_bot_geometry/dubins.hpp"
 #include "delivery_bot_geometry/reeds_shepp.hpp"
+#include "delivery_bot_planner/path_metrics.hpp"
 
 namespace delivery_bot_planner
 {
@@ -35,6 +37,7 @@ public:
   : planner_(planner),
     params_(params),
     radius_(planner.params().motion.min_turning_radius),
+    min_run_(planner.params().min_run_length),
     reverse_(planner.params().motion.allow_reverse)
   {
   }
@@ -104,6 +107,9 @@ private:
       if (new_cost >= old_cost - params_.min_gain) {
         continue;
       }
+      if (short_run_between(out, curve, segments, j)) {
+        continue;
+      }
       if (planner_.checker().path_in_collision(curve, {i == 0, j == n})) {
         continue;
       }
@@ -112,6 +118,34 @@ private:
       return j;
     }
     return i;
+  }
+
+  // Would putting `curve` between the smoothed prefix `out` and the original segments from `j` on leave a direction run
+  // shorter than min_run_length (#43)? Only the runs around the curve can change: the prefix's last run, the curve's
+  // runs and the suffix's first run, each merged into one segment.
+  [[nodiscard]] bool short_run_between(
+    const std::vector<dbg::Segment> & out, const dbg::Path & curve, const std::vector<dbg::Segment> & segments,
+    std::size_t j) const
+  {
+    std::vector<dbg::Segment> local;
+    if (!out.empty()) {
+      const int direction = out.back().direction();
+      double run = 0.0;
+      for (auto it = out.rbegin(); it != out.rend() && it->direction() == direction; ++it) {
+        run += std::abs(it->length);
+      }
+      local.push_back(dbg::Segment::straight(direction * run));
+    }
+    local.insert(local.end(), curve.segments().begin(), curve.segments().end());
+    if (j < segments.size()) {
+      const int direction = segments[j].direction();
+      double run = 0.0;
+      for (std::size_t k = j; k < segments.size() && segments[k].direction() == direction; ++k) {
+        run += std::abs(segments[k].length);
+      }
+      local.push_back(dbg::Segment::straight(direction * run));
+    }
+    return has_short_run(local, min_run_, out.empty() && j == segments.size());
   }
 
   // Cost of `curve` driven after the motion `before`.
@@ -130,6 +164,7 @@ private:
   const HybridAStar & planner_;
   SmoothParams params_;
   double radius_;
+  double min_run_;
   bool reverse_;
 };
 

@@ -16,6 +16,7 @@
 
 #include "delivery_bot_geometry/angle.hpp"
 #include "delivery_bot_geometry/reeds_shepp.hpp"
+#include "delivery_bot_planner/path_metrics.hpp"
 
 namespace delivery_bot_planner
 {
@@ -180,6 +181,19 @@ private:
       return;
     }
     dbg::CurveCandidate shot = dbg::reeds_shepp_shortest(node.pose, goal_, radius_);
+    if (short_run_after(node, shot.path)) {
+      // The shortest word has a run the robot can't drive as a step (#43): take the shortest one without.
+      std::vector<dbg::CurveCandidate> all = dbg::reeds_shepp_all(node.pose, goal_, radius_);
+      std::stable_sort(all.begin(), all.end(), [](const dbg::CurveCandidate & a, const dbg::CurveCandidate & b) {
+        return a.path.length() < b.path.length();
+      });
+      const auto usable = std::find_if(
+        all.begin(), all.end(), [&](const dbg::CurveCandidate & c) { return !short_run_after(node, c.path); });
+      if (usable == all.end()) {
+        return;
+      }
+      shot = std::move(*usable);
+    }
     // Far from the goal, a shortest Reeds-Shepp curve with a cusp is rarely what a driver would do; only near it
     // (parking, turning around) are cusps fair game.
     // Refined towards the goal (which may be next to a wall) and, from the start node, towards the robot's pose.
@@ -202,6 +216,21 @@ private:
     nodes_.push_back({goal_, g, index, {}, direction, static_cast<std::int32_t>(shots_.size())});
     shots_.push_back(std::move(shot.path));
     open_.push({g, 0.0, order_++, goal_index});
+  }
+
+  // Would `shot`, driven after the motion that reached `node`, contain a direction run shorter than min_run_length?
+  // A first run that continues the node's direction joins that motion (a whole primitive, never short); from the
+  // start, the shot is the whole path.
+  [[nodiscard]] bool short_run_after(const Node & node, const dbg::Path & shot) const
+  {
+    const bool from_start = node.parent < 0;
+    std::vector<dbg::Segment> segments;
+    segments.reserve(shot.segments().size() + 1);
+    if (!from_start) {
+      segments.push_back(node.segment);
+    }
+    segments.insert(segments.end(), shot.segments().begin(), shot.segments().end());
+    return has_short_run(segments, params_.min_run_length, from_start);
   }
 
   void expand(std::int32_t index)
@@ -298,6 +327,10 @@ HybridAStar::HybridAStar(std::shared_ptr<const dbc::CollisionChecker> checker, P
   }
   if (!(params_.reverse_penalty >= 1.0) || !(params_.heuristic_weight >= 1.0) || !(params_.cost_sample_step > 0.0)) {
     throw std::invalid_argument("HybridAStar: need reverse_penalty >= 1, heuristic_weight >= 1, cost_sample_step > 0");
+  }
+  // The lattice's own runs are whole primitives, so they can't be held to more than one primitive.
+  if (!(params_.min_run_length > 0.0) || params_.min_run_length > params_.motion.arc_length) {
+    throw std::invalid_argument("HybridAStar: need 0 < min_run_length <= primitive arc_length");
   }
   primitives_ = dbg::make_primitives(params_.motion);
   max_curvature_ = 1.0 / params_.motion.min_turning_radius;

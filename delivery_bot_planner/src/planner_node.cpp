@@ -76,6 +76,7 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
   p.heuristic_weight = declare_parameter("heuristic_weight", p.heuristic_weight);
   p.goal_xy_tolerance = declare_parameter("goal_xy_tolerance", p.goal_xy_tolerance);
   p.goal_yaw_tolerance = declare_parameter("goal_yaw_tolerance", p.goal_yaw_tolerance);
+  p.min_run_length = declare_parameter("min_run_length", p.min_run_length);
   smooth_enabled_ = declare_parameter("smooth.enabled", smooth_enabled_);
   smooth_params_.window =
     static_cast<std::size_t>(declare_parameter("smooth.window", static_cast<std::int64_t>(smooth_params_.window)));
@@ -295,7 +296,8 @@ dbg::Path PlannerNode::post_process(const Snapshot & snap, const PlanResult & pl
   dbg::Path path = planned.path;
   if (smooth_enabled_) {
     dbg::Path smoothed = smooth(planner, planned.path, smooth_params_);
-    if (validate(planner.checker(), smoothed, planner.params().motion.min_turning_radius)) {
+    if (validate(
+          planner.checker(), smoothed, planner.params().motion.min_turning_radius, planner.params().min_run_length)) {
       path = std::move(smoothed);
     } else {
       // The smoother only accepts checked shortcuts, so this means a bug: keep the searched path.
@@ -304,6 +306,14 @@ dbg::Path PlannerNode::post_process(const Snapshot & snap, const PlanResult & pl
   }
   const double smoothing_time = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   const PathMetrics metrics = measure(planner.checker(), path, path_resolution_);
+  const double shortest = shortest_run(path);
+  if (has_short_run(path.segments(), planner.params().min_run_length, true)) {
+    // The search and the smoother both avoid short runs (#43), so this is a bug; the executive's progress check still
+    // ends a goal whose steps don't move.
+    RCLCPP_WARN(
+      get_logger(), "PlanPath: the path has a %.3f m run (min_run_length %.2f m)", shortest,
+      planner.params().min_run_length);
+  }
   const double cost = planner.path_cost(path);
   result.path = to_message(path);
   result.cost = static_cast<float>(cost);
@@ -314,10 +324,10 @@ dbg::Path PlannerNode::post_process(const Snapshot & snap, const PlanResult & pl
     planned.expanded > 0 ? std::to_string(planned.expanded) + " expansions" : std::string("previous path reused");
   RCLCPP_INFO(
     get_logger(),
-    "PlanPath: %.2f m, %zu cusps, max curvature %.3f 1/m, min clearance %.3f m, cost %.2f (unsmoothed %.2f), "
-    "%s, smoothing %.1f ms",
-    metrics.length, metrics.cusps, metrics.max_curvature, metrics.min_clearance, cost, planned.cost, source.c_str(),
-    1e3 * smoothing_time);
+    "PlanPath: %.2f m, %zu cusps, shortest run %.2f m, max curvature %.3f 1/m, min clearance %.3f m, cost %.2f "
+    "(unsmoothed %.2f), %s, smoothing %.1f ms",
+    metrics.length, metrics.cusps, std::isinf(shortest) ? 0.0 : shortest, metrics.max_curvature, metrics.min_clearance,
+    cost, planned.cost, source.c_str(), 1e3 * smoothing_time);
   return path;
 }
 

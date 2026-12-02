@@ -10,6 +10,7 @@
 #include "delivery_bot_geometry/angle.hpp"
 #include "delivery_bot_geometry/se2.hpp"
 #include "delivery_bot_planner/hybrid_astar.hpp"
+#include "delivery_bot_planner/path_metrics.hpp"
 #include "test_maps.hpp"
 
 namespace dbg = delivery_bot_geometry;
@@ -190,4 +191,45 @@ TEST(HybridAStar, OpenGoalsAreReachedExactly)
   const auto r = planner.plan(a, b);
   ASSERT_EQ(r.error, dbp::PlanError::kNone);
   EXPECT_TRUE(dbg::approx_equal(r.path.end(), b, 1e-6));
+}
+
+TEST(HybridAStar, NoMicroRunsInFrontOfAWall)
+{
+  // #43: the robot stands close to a wall, facing it, and the goal lies behind it. The shortest Reeds-Shepp shot from
+  // the start can begin with a few centimetres forward before the cusp: a step the robot can't drive, so the same plan
+  // came back every cycle. Every run must be at least min_run_length, from every distance to the wall.
+  const auto checker = dbp::test::MapBuilder(30.0, 30.0).border().box(10.0, 5.0, 11.0, 25.0).checker();
+  dbp::HybridAStar planner(checker);
+  const double min_run = planner.params().min_run_length;
+  const double front = 0.575 + 0.05;  // footprint x_max + padding
+  for (const double gap : {0.2, 0.3, 0.45, 0.6}) {
+    const dbg::Pose2 start{10.0 - gap - front, 15.0, 0.0};
+    for (const dbg::Pose2 & goal :
+         {dbg::Pose2{5.0, 15.0, M_PI}, dbg::Pose2{5.0, 15.0, 0.0}, dbg::Pose2{6.0, 17.5, M_PI / 2}}) {
+      const auto r = planner.plan(start, goal);
+      SCOPED_TRACE("gap " + std::to_string(gap) + ", goal yaw " + std::to_string(goal.yaw));
+      expect_valid(planner, r, start, goal);
+      EXPECT_GE(dbp::shortest_run(r.path), min_run - 1e-9);
+      EXPECT_FALSE(dbp::has_short_run(r.path.segments(), min_run, true));
+    }
+  }
+}
+
+TEST(HybridAStar, ReplanningFromTheSamePoseGivesTheSameDrivablePath)
+{
+  const auto checker = dbp::test::MapBuilder(30.0, 30.0).border().box(10.0, 5.0, 11.0, 25.0).checker();
+  dbp::HybridAStar planner(checker);
+  const dbg::Pose2 start{10.0 - 0.3 - 0.625, 15.0, 0.0};
+  const dbg::Pose2 goal{5.0, 15.0, M_PI};
+  const auto first = planner.plan(start, goal);
+  ASSERT_EQ(first.error, dbp::PlanError::kNone);
+  for (int k = 0; k < 5; ++k) {
+    const auto again = planner.plan(start, goal);
+    ASSERT_EQ(again.path.segments().size(), first.path.segments().size());
+    for (std::size_t i = 0; i < first.path.segments().size(); ++i) {
+      EXPECT_EQ(again.path.segments()[i].length, first.path.segments()[i].length);
+      EXPECT_EQ(again.path.segments()[i].curvature, first.path.segments()[i].curvature);
+    }
+  }
+  EXPECT_GE(dbp::shortest_run(first.path), planner.params().min_run_length - 1e-9);
 }
