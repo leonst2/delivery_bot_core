@@ -77,7 +77,11 @@ fn noiseless_drives_end_within_one_percent() {
 fn with_the_sim_noise_drift_stays_small() {
     for seed in 1..=3 {
         let (drift, yaw) = relative_drift(&long_route(), Some(Noise::sim(seed)));
-        println!("seed {seed}: drift {:.3} %, yaw {:.3} deg", drift * 100.0, yaw.to_degrees());
+        println!(
+            "seed {seed}: drift {:.3} %, yaw {:.3} deg",
+            drift * 100.0,
+            yaw.to_degrees()
+        );
         assert!(drift < 0.02, "seed {seed}: drift {:.2} %", drift * 100.0);
         assert!(
             yaw < 3f64.to_radians(),
@@ -150,6 +154,9 @@ fn the_true_error_stays_within_three_sigma() {
         }
     }
     let fraction = inside as f64 / total as f64;
-    println!("{:.2} % of {total} samples within 3 sigma", fraction * 100.0);
+    println!(
+        "{:.2} % of {total} samples within 3 sigma",
+        fraction * 100.0
+    );
     assert!(fraction >= 0.99, "{:.2} % within 3 sigma", fraction * 100.0);
 }

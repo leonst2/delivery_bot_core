@@ -220,6 +220,7 @@ impl Odometry {
                 Some("dropped /joint_states: older than the processed IMU samples".into());
             return None;
         }
+        let wheels_only = self.imu_absent();
         let p = &self.params;
         let ekf = self.ekf.as_mut()?;
         let speed = reading.speed();
@@ -229,13 +230,19 @@ impl Odometry {
             ekf.update_standstill();
         } else {
             ekf.update_speed(speed, speed_var);
+        }
+        // The wheels' yaw rates err systematically in turns (slip, the bicycle model), and with the IMU the filter
+        // would pull the gyro bias towards that error. So with an IMU they count only on straights (and the bias is
+        // also learned at standstill); in turns the gyro alone measures the yaw rate.
+        let curvature = reading.curvature(p.wheelbase, p.track);
+        let straight = curvature.abs() < p.wheel_yaw_max_curvature;
+        if !reading.standstill && (wheels_only || straight) {
             // Yaw rate from the rear wheels' speed difference.
             let diff_var = (2.0 * p.wheel_speed_std.powi(2)
                 + 2.0 * (p.wheel_slip_std * speed).powi(2))
                 / p.track.powi(2);
             ekf.update_yaw_rate(reading.differential_yaw_rate(p.track), diff_var);
             // Yaw rate from the steering angles (bicycle model).
-            let curvature = reading.curvature(p.wheelbase, p.track);
             let curvature_std = p.steering_std / p.wheelbase / std::f64::consts::SQRT_2;
             let steer_var = (speed * curvature_std).powi(2)
                 + (p.steering_model_std * speed * curvature).powi(2)

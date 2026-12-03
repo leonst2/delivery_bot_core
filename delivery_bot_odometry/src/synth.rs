@@ -73,6 +73,8 @@ pub struct Noise {
     pub gyro_std: f64,
     pub gyro_bias: f64,
     pub gyro_bias_random_walk: f64,
+    /// Wheel slip in turns: the wheels turn (1 - slip_per_curvature |curvature|) times as fast as rolling needs.
+    pub slip_per_curvature: f64,
 }
 
 impl Noise {
@@ -85,6 +87,8 @@ impl Noise {
             gyro_std: 0.005,
             gyro_bias: 0.005,
             gyro_bias_random_walk: 0.0005,
+            // The simulation's wheels read 3 % slow at curvature 0.39 (R = 2.57 m).
+            slip_per_curvature: 0.075,
         }
     }
 }
@@ -111,6 +115,7 @@ pub fn drive(legs: &[Leg], noise: Option<Noise>, params: &Params) -> Vec<Step> {
     let mut rng = Rng::new(noise.map_or(0, |n| n.seed));
     let mut gyro_bias = noise.map_or(0.0, |n| n.gyro_bias);
     let (l, half, r) = (params.wheelbase, 0.5 * params.track, params.wheel_radius);
+    let slip = noise.map_or(0.0, |n| n.slip_per_curvature);
     let mut truth = Truth::default();
     // Wheel angles (rad): front left, front right, rear left, rear right.
     let mut angles = [0.0; 4];
@@ -141,13 +146,14 @@ pub fn drive(legs: &[Leg], noise: Option<Noise>, params: &Params) -> Vec<Step> {
                 truth.yaw += w * h;
                 truth.distance += (v * h).abs();
                 let c = leg.curvature;
+                let roll = v * (1.0 - slip * c.abs()) / r;
                 let front =
-                    |side: f64| v * ((1.0 + side * half * c).powi(2) + (l * c).powi(2)).sqrt();
+                    |side: f64| roll * ((1.0 + side * half * c).powi(2) + (l * c).powi(2)).sqrt();
                 rates = [
-                    front(-1.0) / r,
-                    front(1.0) / r,
-                    v * (1.0 - half * c) / r,
-                    v * (1.0 + half * c) / r,
+                    front(-1.0),
+                    front(1.0),
+                    roll * (1.0 - half * c),
+                    roll * (1.0 + half * c),
                 ];
                 for (angle, rate) in angles.iter_mut().zip(rates) {
                     *angle += rate * h;

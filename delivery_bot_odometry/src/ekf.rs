@@ -1,8 +1,11 @@
 //! Extended Kalman filter over the planar motion of base_link in the odom frame.
 //!
-//! State `[x, y, yaw, v, w, b]`: position (m), heading (rad), speed (m/s), yaw rate (rad/s) and gyro z bias (rad/s).
-//! The motion model drives along a circular arc with constant speed and yaw rate. Position and heading are never
-//! measured, so their covariance only grows (dead reckoning); speed, yaw rate and bias are measured every step.
+//! State `[x, y, yaw, v, w, b, s]`: position (m), heading (rad), speed (m/s), yaw rate (rad/s), gyro z bias (rad/s) and
+//! the wheels' scale error `s` (the wheels read (1 + s) times the true motion: slip, wheel radius). The motion model
+//! drives along a circular arc with constant speed and yaw rate. Position and heading are never measured, so their
+//! covariance only grows (dead reckoning). `s` is a consider state: never updated, it stays at 0 and only makes the
+//! covariance honest, because a systematic wheel error makes the position error grow with the distance, not with its
+//! square root.
 
 use nalgebra::{SMatrix, SVector};
 
@@ -16,10 +19,12 @@ pub const YAW: usize = 2;
 pub const V: usize = 3;
 pub const W: usize = 4;
 pub const BIAS: usize = 5;
+pub const SCALE: usize = 6;
+pub const N: usize = 7;
 
-pub type State = SVector<f64, 6>;
-pub type Covariance = SMatrix<f64, 6, 6>;
-type Row = SMatrix<f64, 1, 6>;
+pub type State = SVector<f64, N>;
+pub type Covariance = SMatrix<f64, N, N>;
+type Row = SMatrix<f64, 1, N>;
 
 /// Initial uncertainty of speed and yaw rate before the first measurement.
 const INITIAL_RATE_STD: f64 = 1.0;
@@ -77,6 +82,7 @@ impl Ekf {
         p[(V, V)] = INITIAL_RATE_STD.powi(2);
         p[(W, W)] = INITIAL_RATE_STD.powi(2);
         p[(BIAS, BIAS)] = params.gyro_bias_initial_std.powi(2);
+        p[(SCALE, SCALE)] = params.wheel_scale_std.powi(2);
         Self {
             x: State::zeros(),
             p,
@@ -113,14 +119,18 @@ impl Ekf {
         self.symmetrize();
     }
 
-    /// Scalar measurement `z = h x` with variance `r`, Joseph form.
-    fn update(&mut self, h: Row, z: f64, r: f64) {
-        let innovation = z - (h * self.x)[0];
+    /// Scalar measurement `z` with variance `r`, predicted as `predicted` with Jacobian `h`. Joseph form.
+    fn update(&mut self, h: Row, predicted: f64, z: f64, r: f64) {
+        let innovation = z - predicted;
         let s = (h * self.p * h.transpose())[0] + r;
         if s <= 0.0 {
             return;
         }
-        let k = self.p * h.transpose() / s;
+        let mut k = self.p * h.transpose() / s;
+        // Consider state (Schmidt-Kalman): the scale error is never estimated, only its uncertainty is carried. As a
+        // normal state it would drift along the unobservable product (1 + s) v. The Joseph form stays valid for this
+        // gain.
+        k[SCALE] = 0.0;
         self.x += k * innovation;
         self.x[YAW] = normalize_angle(self.x[YAW]);
         let a = Covariance::identity() - k * h;
@@ -134,26 +144,38 @@ impl Ekf {
         h
     }
 
-    pub fn update_speed(&mut self, speed: f64, var: f64) {
-        self.update(Self::unit(V), speed, var);
+    /// A wheel measurement of the rate at `index` (speed or yaw rate): `(1 + s)` times the true rate.
+    fn update_wheel(&mut self, index: usize, z: f64, var: f64) {
+        let mut h = Self::unit(index);
+        h[index] = 1.0 + self.x[SCALE];
+        h[SCALE] = self.x[index];
+        let predicted = (1.0 + self.x[SCALE]) * self.x[index];
+        self.update(h, predicted, z, var);
     }
 
+    /// Speed from the wheels.
+    pub fn update_speed(&mut self, speed: f64, var: f64) {
+        self.update_wheel(V, speed, var);
+    }
+
+    /// Yaw rate from the wheels (rear-wheel speed difference or steering).
     pub fn update_yaw_rate(&mut self, yaw_rate: f64, var: f64) {
-        self.update(Self::unit(W), yaw_rate, var);
+        self.update_wheel(W, yaw_rate, var);
     }
 
     /// Gyro z axis: yaw rate plus bias.
     pub fn update_gyro(&mut self, gyro_z: f64, var: f64) {
         let mut h = Self::unit(W);
         h[BIAS] = 1.0;
-        self.update(h, gyro_z, var);
+        let predicted = self.x[W] + self.x[BIAS];
+        self.update(h, predicted, gyro_z, var);
     }
 
     /// Zero-velocity update: the robot stands still.
     pub fn update_standstill(&mut self) {
         let var = STANDSTILL_STD.powi(2);
-        self.update(Self::unit(V), 0.0, var);
-        self.update(Self::unit(W), 0.0, var);
+        self.update(Self::unit(V), self.x[V], 0.0, var);
+        self.update(Self::unit(W), self.x[W], 0.0, var);
     }
 
     fn symmetrize(&mut self) {
@@ -205,13 +227,13 @@ mod tests {
             x[V] = v;
             x[W] = w;
             let (_, f) = motion(&x, 0.05);
-            for j in 0..6 {
+            for j in 0..N {
                 let eps = 1e-6;
                 let (mut plus, mut minus) = (x, x);
                 plus[j] += eps;
                 minus[j] -= eps;
                 let column = (motion(&plus, 0.05).0 - motion(&minus, 0.05).0) / (2.0 * eps);
-                for i in 0..6 {
+                for i in 0..N {
                     assert!(
                         (column[i] - f[(i, j)]).abs() < 1e-7,
                         "F({i}, {j}) at v {v}, w {w}: numeric {}, analytic {}",
@@ -221,6 +243,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_speed_follows_the_wheels_and_the_scale_stays_a_consider_state() {
+        // In Unity, a normal scale state drifted towards -1 while the speed ran away (1 + s) v = wheel speed.
+        let params = Params::default();
+        let mut ekf = Ekf::new(&params);
+        for i in 0..500 {
+            let wheel = (i as f64 * 0.02 * 1.5).min(1.2) + if i % 2 == 0 { 0.05 } else { -0.05 };
+            ekf.predict_rates(0.02, &params);
+            ekf.update_speed(wheel, 1e-3);
+            ekf.integrate(0.02, &params);
+        }
+        assert!((ekf.x[V] - 1.2).abs() < 0.1, "speed {}", ekf.x[V]);
+        assert_eq!(ekf.x[SCALE], 0.0);
+        assert_eq!(ekf.p[(SCALE, SCALE)], params.wheel_scale_std.powi(2));
+        // The scale uncertainty makes the position uncertainty grow about linearly with the distance (~11 m here).
+        let along = ekf.p[(X, X)].sqrt();
+        assert!(
+            along > 0.8 * params.wheel_scale_std * ekf.x[X],
+            "sigma {along} at {} m",
+            ekf.x[X]
+        );
     }
 
     #[test]
