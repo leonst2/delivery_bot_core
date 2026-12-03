@@ -24,7 +24,7 @@ their card lands; each package README names its card.
 | `delivery_bot_bringup` | Python | `stack.launch.py`, parameters, sim overlay, health monitor, see its [README](delivery_bot_bringup/README.md) | #4 |
 | `delivery_bot_description_publisher` | C++ | Own URDF parser: `/robot_description`, `/tf_static`, joint-driven `/tf` *(stub)* | #5 |
 | `delivery_bot_viz` | Python | Marker topics and an RViz configuration *(stub)* | #6 |
-| `delivery_bot_odometry` | Rust | Wheel + IMU odometry with own EKF *(stub)* | #7 |
+| `delivery_bot_odometry` | Rust | Wheel + IMU odometry with own EKF: `/odom`, `odom → base_link` | #7 |
 | `delivery_bot_localization` | Rust | Particle-filter localization (MCL) *(stub)* | #8 |
 | `delivery_bot_scan_filter` | C++ | Cleaned scans and obstacle points *(stub)* | #9 |
 | `delivery_bot_stereo` | C++ | Stereo disparity and 3D points *(stub)* | #10 |
