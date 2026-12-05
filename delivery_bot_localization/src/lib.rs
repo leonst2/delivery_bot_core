@@ -8,6 +8,7 @@ pub mod gate;
 pub mod motion;
 pub mod params;
 pub mod rng;
+pub mod runtime;
 pub mod sensor;
 
 #[cfg(test)]
