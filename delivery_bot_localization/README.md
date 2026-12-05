@@ -173,7 +173,7 @@ scanner pose from the parameters while #5 is a stub):
 - **Odometry drift in the simulation.** On some navigation drives `/odom` drifted by 18 to 62 % of the distance, while
   a straight forward/reverse test right after showed it within 2 %. The filter inherits such drift wherever the scan
   can't correct it (open squares, look-alike streets), and a lost filter then jumps, which makes the step controller
-  abort and brake. Tracked separately (odometry follow-up).
+  abort and brake. Tracked in #47.
 - **Tilted scans.** When the robot is tilted (about 4° once, after it got wedged at a post), the scan plane hits the
   ground about 7 m away; those beams aren't in the map and can outweigh the rest. Cleaning them is the scan filter's
   job (#9).
