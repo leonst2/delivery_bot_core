@@ -3,16 +3,22 @@
 //! The algorithms live here, free of ROS, so `cargo test` covers them. `main.rs` is the rclrs node around them.
 
 pub mod field;
+pub mod filter;
 pub mod gate;
 pub mod motion;
 pub mod params;
 pub mod rng;
 pub mod sensor;
 
+#[cfg(test)]
+mod scenarios;
+#[cfg(test)]
+mod synth;
 
 use delivery_bot_geometry::Pose2;
 
 pub use field::{LikelihoodField, OccupancyMap};
+pub use filter::{Estimate, Mcl, Particle, UpdateReport};
 pub use gate::UpdateGate;
 pub use params::Params;
 
