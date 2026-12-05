@@ -241,6 +241,8 @@ fn declare_params(node: &Node) -> Result<Params> {
         lost_updates: u32::try_from(n("lost_updates", d.lost_updates as usize)?)?,
         found_fit: f("found_fit", d.found_fit)?,
         found_cluster_weight: f("found_cluster_weight", d.found_cluster_weight)?,
+        reloc_local_radius: f("reloc_local_radius", d.reloc_local_radius)?,
+        reloc_local_yaw: f("reloc_local_yaw", d.reloc_local_yaw)?,
         reloc_updates: n("reloc_updates", d.reloc_updates)?,
         reloc_step: f("reloc_step", d.reloc_step)?,
         reloc_yaws: n("reloc_yaws", d.reloc_yaws)?,

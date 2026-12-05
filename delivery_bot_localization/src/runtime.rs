@@ -340,8 +340,9 @@ impl Localizer {
 
     fn update(&mut self, scan: &ScanSample) -> Option<Vec<Output>> {
         let odom = self.odometry_at(scan.stamp)?;
-        self.mcl.as_ref()?;
-        if !self.gate.due(&odom, scan.stamp) {
+        // While relocalizing, every scan feeds the search, also at standstill.
+        let relocalizing = self.mcl.as_ref()?.is_relocalizing();
+        if !relocalizing && !self.gate.due(&odom, scan.stamp) {
             return None;
         }
         let laser = match self

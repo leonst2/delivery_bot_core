@@ -7,8 +7,9 @@
 //!   the short-term fit falls below `lost_ratio` of the long-term one, or below `lost_fit` for `lost_updates` updates.
 //! - Relocalization (the injection of augmented MCL, but targeted): a search over the whole map scores candidate poses
 //!   against the scan (coarse with a blurred field, then refined) and injects the best ones as particles (sensor
-//!   resetting). It covers the map once in `reloc_updates` updates and ends after a full pass, once one cluster holds
-//!   most of the weight and fits the scan again. Uniform random injection would lock onto any plausible wrong pose in
+//!   resetting). It first searches around the last estimate (`reloc_local_radius`); if that doesn't settle it, it
+//!   covers the whole map once in `reloc_updates` updates. It ends once one cluster holds most of the weight and fits
+//!   the scan again, after the local search alone or after a full map-wide pass. Uniform random injection would lock onto any plausible wrong pose in
 //!   the city's repetitive streets.
 //!
 //! Every random number comes from one seeded `Rng`, and every loop runs in a fixed order, so the same seed and inputs
@@ -61,8 +62,10 @@ pub struct Mcl {
     w_fast: f64,
     poor_updates: u32,
     relocalizing: bool,
-    /// Candidates searched since the relocalization started.
+    /// Candidates of the map-wide search visited since the relocalization started.
     searched: usize,
+    /// Centre of the local search that comes first when the filter gets lost (its last estimate).
+    local_center: Option<Pose2>,
     /// Visiting order of the search candidates (shuffled once), and where the next search continues.
     search_order: Vec<u32>,
     search_cursor: usize,
@@ -107,6 +110,7 @@ impl Mcl {
             poor_updates: 0,
             relocalizing: false,
             searched: 0,
+            local_center: None,
             search_order,
             search_cursor: 0,
         }
@@ -133,6 +137,7 @@ impl Mcl {
         self.poor_updates = 0;
         self.relocalizing = relocalizing;
         self.searched = 0;
+        self.local_center = None;
     }
 
     fn set_uniform(&mut self, poses: Vec<Pose2>) {
@@ -250,7 +255,10 @@ impl Mcl {
         }
         if self.relocalizing {
             let estimate = self.estimate();
-            if self.searched >= self.search_order.len()
+            // After the local search alone, or after a full map-wide pass (so that the true pose gets its chance
+            // against the city's look-alike places).
+            let pass_done = self.searched == 0 || self.searched >= self.search_order.len();
+            if pass_done
                 && estimate.cluster_weight >= self.params.found_cluster_weight
                 && self.cluster_fit(&estimate.pose, points) >= self.params.found_fit
             {
@@ -263,6 +271,7 @@ impl Mcl {
         {
             self.relocalizing = true;
             self.searched = 0;
+            self.local_center = Some(self.estimate().pose);
         }
         report.relocalizing = self.relocalizing;
 
@@ -453,53 +462,81 @@ impl Mcl {
         }
     }
 
-    /// One slice of the relocalization search: scores the next `1 / reloc_updates` of the candidate positions at
+    /// Candidate indices for this update's search: first all candidates within `reloc_local_radius` of where the
+    /// filter got lost (nearest first), afterwards the next `1 / reloc_updates` of the map in shuffled order.
+    /// The second value is the heading of the local search's centre (None: every heading).
+    fn next_candidates(&mut self) -> (Vec<usize>, Option<f64>) {
+        let candidates = self.field.candidates();
+        if let Some(center) = self.local_center.take() {
+            let r2 = self.params.reloc_local_radius * self.params.reloc_local_radius;
+            let mut local: Vec<(f64, usize)> = candidates
+                .iter()
+                .enumerate()
+                .map(|(i, &(x, y))| ((x - center.x).powi(2) + (y - center.y).powi(2), i))
+                .filter(|&(d2, _)| d2 <= r2)
+                .collect();
+            local.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            if !local.is_empty() {
+                return (
+                    local.into_iter().map(|(_, i)| i).collect(),
+                    Some(center.yaw),
+                );
+            }
+        }
+        let total = self.search_order.len();
+        let chunk = total.div_ceil(self.params.reloc_updates);
+        let indices = (0..chunk.min(total))
+            .map(|offset| self.search_order[(self.search_cursor + offset) % total] as usize)
+            .collect();
+        self.search_cursor = (self.search_cursor + chunk) % total;
+        self.searched += chunk;
+        (indices, None)
+    }
+
+    /// One step of the relocalization search: scores this update's candidate positions (`next_candidates`) at
     /// `reloc_yaws` headings with a beam subset and the blurred field, refines the best `reloc_keep` with all beams
     /// and the sharp field, and returns them best first.
     fn search(&mut self, points: &[(f64, f64)]) -> Vec<Pose2> {
-        let total = self.search_order.len();
-        if total == 0 {
+        if self.search_order.is_empty() {
             return Vec::new();
         }
+        let (indices, local_yaw) = self.next_candidates();
         let p = &self.params;
-        let chunk = total.div_ceil(p.reloc_updates);
         let coarse_points = subset(points, p.reloc_beams);
         #[allow(clippy::cast_precision_loss)]
         let yaw_step = TWO_PI / p.reloc_yaws as f64;
         #[allow(clippy::cast_precision_loss)]
         let headings: Vec<(f64, (f64, f64))> = (0..p.reloc_yaws)
-            .map(|k| {
-                let yaw = normalize_angle(-PI + k as f64 * yaw_step);
-                (yaw, yaw.sin_cos())
-            })
+            .map(|k| normalize_angle(-PI + k as f64 * yaw_step))
+            // The local search keeps the heading near the last estimate: odometry keeps the heading well even when
+            // the position is off, and it rules out the turned look-alikes of symmetric places.
+            .filter(|&yaw| local_yaw.is_none_or(|c| angle_diff(yaw, c).abs() <= p.reloc_local_yaw))
+            .map(|yaw| (yaw, yaw.sin_cos()))
             .collect();
 
         // Coarse pass: keep the best `reloc_keep` (score, order index, heading), sorted best first.
         let keep = p.reloc_keep;
         let mut best: Vec<(f32, usize, usize)> = Vec::with_capacity(keep + 1);
         let candidates = self.field.candidates();
-        for offset in 0..chunk.min(total) {
-            let order_index = (self.search_cursor + offset) % total;
-            let (x, y) = candidates[self.search_order[order_index] as usize];
+        for &index in &indices {
+            let (x, y) = candidates[index];
             for (k, &(_, sin_cos)) in headings.iter().enumerate() {
                 let score = log_likelihood_coarse(&self.field, x, y, sin_cos, &coarse_points);
                 if best.len() == keep && score <= best[keep - 1].0 {
                     continue;
                 }
                 let at = best.partition_point(|b| b.0 >= score);
-                best.insert(at, (score, order_index, k));
+                best.insert(at, (score, index, k));
                 best.truncate(keep);
             }
         }
-        self.search_cursor = (self.search_cursor + chunk) % total;
-        self.searched += chunk;
 
         // Refinement: a small grid around each with the sharp field and all beams.
         let half = 0.5 * p.reloc_step;
         let mut refined: Vec<(f64, Pose2)> = best
             .iter()
-            .map(|&(_, order_index, k)| {
-                let (x, y) = candidates[self.search_order[order_index] as usize];
+            .map(|&(_, index, k)| {
+                let (x, y) = candidates[index];
                 let yaw = headings[k].0;
                 let mut top = (f64::NEG_INFINITY, Pose2::new(x, y, yaw));
                 for i in -2..=2 {

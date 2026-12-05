@@ -79,7 +79,7 @@ impl Run {
             self.world.advance();
             stamp += 1;
             let odom = self.world.odom;
-            if !self.gate.due(&odom, stamp) {
+            if !self.gate.due(&odom, stamp) && !self.mcl.is_relocalizing() {
                 continue;
             }
             let points = self.world.scan(self.params.beam_count);
@@ -290,6 +290,35 @@ fn tracks_and_recovers_in_the_city() {
     assert!(
         settled.is_some_and(|n| n <= 10),
         "city: recovered after {settled:?} updates"
+    );
+}
+
+#[test]
+fn recovers_from_a_wrong_start_in_the_city() {
+    // As in the simulation: the filter starts at the map origin, the robot stands 2 m away. The local search finds
+    // the true pose before the map-wide one could pick a look-alike place.
+    let map = city();
+    let probe = World::new(map.clone(), Pose2::default(), 0);
+    let truth = probe.open_pose_near(-2.0, 0.0, 0.0, 1.0);
+    let mut run = Run::new(map, truth, Params::default(), 6);
+    run.mcl
+        .init_gaussian(&Pose2::new(0.0, 0.0, 0.0), [0.25, 0.25, 0.1]);
+    run.run_updates(30);
+    run.report("city wrong start");
+    for (k, s) in run.samples.iter().take(12).enumerate() {
+        eprintln!(
+            "  start +{}: error {:.2} m / {:.1} deg, fit {:.3}, relocalizing {}",
+            k + 1,
+            s.position_error(),
+            s.yaw_error_deg(),
+            s.fit,
+            s.relocalizing
+        );
+    }
+    let settled = run.updates_to_settle(0);
+    assert!(
+        settled.is_some_and(|n| n <= 10),
+        "settled after {settled:?} updates"
     );
 }
 

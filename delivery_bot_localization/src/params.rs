@@ -56,6 +56,10 @@ pub struct Params {
     pub found_fit: f64,
     /// Share of the particles in the best cluster needed to end the relocalization.
     pub found_cluster_weight: f64,
+    /// m, radius of the local search around the last estimate that comes before the map-wide one.
+    pub reloc_local_radius: f64,
+    /// rad, the local search only tries headings this close to the last estimate's.
+    pub reloc_local_yaw: f64,
     /// Updates for one search pass over the whole map while relocalizing.
     pub reloc_updates: usize,
     /// m, spacing of the candidate positions of the relocalization search.
@@ -103,8 +107,10 @@ impl Default for Params {
             lost_ratio: 0.5,
             lost_fit: 0.15,
             lost_updates: 2,
-            found_fit: 0.3,
+            found_fit: 0.5,
             found_cluster_weight: 0.8,
+            reloc_local_radius: 5.0,
+            reloc_local_yaw: 30f64.to_radians(),
             reloc_updates: 5,
             reloc_step: 0.35,
             reloc_yaws: 24,
@@ -129,6 +135,8 @@ impl Params {
             ("sigma_hit", self.sigma_hit),
             ("beam_gain", self.beam_gain),
             ("reloc_step", self.reloc_step),
+            ("reloc_local_radius", self.reloc_local_radius),
+            ("reloc_local_yaw", self.reloc_local_yaw),
             ("reloc_sigma", self.reloc_sigma),
         ];
         for (name, value) in positive {
