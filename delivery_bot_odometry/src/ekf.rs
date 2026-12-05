@@ -120,22 +120,35 @@ impl Ekf {
     }
 
     /// Scalar measurement `z` with variance `r`, predicted as `predicted` with Jacobian `h`. Joseph form.
-    fn update(&mut self, h: Row, predicted: f64, z: f64, r: f64) {
+    /// Scalar update. With `gate`, an innovation larger than `gate` standard deviations of its predicted spread is
+    /// rejected (returns false, nothing changes).
+    fn update(&mut self, h: Row, predicted: f64, z: f64, r: f64, gate: Option<f64>) -> bool {
         let innovation = z - predicted;
         let s = (h * self.p * h.transpose())[0] + r;
         if s <= 0.0 {
-            return;
+            return false;
+        }
+        if gate.is_some_and(|g| innovation * innovation > g * g * s) {
+            return false;
         }
         let mut k = self.p * h.transpose() / s;
         // Consider state (Schmidt-Kalman): the scale error is never estimated, only its uncertainty is carried. As a
         // normal state it would drift along the unobservable product (1 + s) v. The Joseph form stays valid for this
         // gain.
         k[SCALE] = 0.0;
+        // Every measurement here observes a rate (speed, yaw rate, gyro, standstill), never the pose. The pose is the
+        // integral of the rates and isn't corrected directly: through its correlation with the wheel scale (which
+        // grows with the distance) a rate innovation would otherwise shift the position, by metres for an outlier
+        // and by 10-15 % of the distance for the innovations of every speed change (delivery_bot_core#47).
+        k[X] = 0.0;
+        k[Y] = 0.0;
+        k[YAW] = 0.0;
         self.x += k * innovation;
         self.x[YAW] = normalize_angle(self.x[YAW]);
         let a = Covariance::identity() - k * h;
         self.p = a * self.p * a.transpose() + k * k.transpose() * r;
         self.symmetrize();
+        true
     }
 
     fn unit(index: usize) -> Row {
@@ -145,37 +158,37 @@ impl Ekf {
     }
 
     /// A wheel measurement of the rate at `index` (speed or yaw rate): `(1 + s)` times the true rate.
-    fn update_wheel(&mut self, index: usize, z: f64, var: f64) {
+    fn update_wheel(&mut self, index: usize, z: f64, var: f64, gate: Option<f64>) -> bool {
         let mut h = Self::unit(index);
         h[index] = 1.0 + self.x[SCALE];
         h[SCALE] = self.x[index];
         let predicted = (1.0 + self.x[SCALE]) * self.x[index];
-        self.update(h, predicted, z, var);
+        self.update(h, predicted, z, var, gate)
     }
 
-    /// Speed from the wheels.
-    pub fn update_speed(&mut self, speed: f64, var: f64) {
-        self.update_wheel(V, speed, var);
+    /// Speed from the wheels. False if gated out.
+    pub fn update_speed(&mut self, speed: f64, var: f64, gate: Option<f64>) -> bool {
+        self.update_wheel(V, speed, var, gate)
     }
 
     /// Yaw rate from the wheels (rear-wheel speed difference or steering).
-    pub fn update_yaw_rate(&mut self, yaw_rate: f64, var: f64) {
-        self.update_wheel(W, yaw_rate, var);
+    pub fn update_yaw_rate(&mut self, yaw_rate: f64, var: f64, gate: Option<f64>) -> bool {
+        self.update_wheel(W, yaw_rate, var, gate)
     }
 
     /// Gyro z axis: yaw rate plus bias.
-    pub fn update_gyro(&mut self, gyro_z: f64, var: f64) {
+    pub fn update_gyro(&mut self, gyro_z: f64, var: f64, gate: Option<f64>) -> bool {
         let mut h = Self::unit(W);
         h[BIAS] = 1.0;
         let predicted = self.x[W] + self.x[BIAS];
-        self.update(h, predicted, gyro_z, var);
+        self.update(h, predicted, gyro_z, var, gate)
     }
 
     /// Zero-velocity update: the robot stands still.
     pub fn update_standstill(&mut self) {
         let var = STANDSTILL_STD.powi(2);
-        self.update(Self::unit(V), self.x[V], 0.0, var);
-        self.update(Self::unit(W), self.x[W], 0.0, var);
+        self.update(Self::unit(V), self.x[V], 0.0, var, None);
+        self.update(Self::unit(W), self.x[W], 0.0, var, None);
     }
 
     fn symmetrize(&mut self) {
@@ -253,7 +266,7 @@ mod tests {
         for i in 0..500 {
             let wheel = (i as f64 * 0.02 * 1.5).min(1.2) + if i % 2 == 0 { 0.05 } else { -0.05 };
             ekf.predict_rates(0.02, &params);
-            ekf.update_speed(wheel, 1e-3);
+            ekf.update_speed(wheel, 1e-3, None);
             ekf.integrate(0.02, &params);
         }
         assert!((ekf.x[V] - 1.2).abs() < 0.1, "speed {}", ekf.x[V]);
@@ -275,7 +288,7 @@ mod tests {
         for _ in 0..250 {
             ekf.predict_rates(0.02, &params);
             ekf.update_standstill();
-            ekf.update_gyro(0.012, params.gyro_noise_std.powi(2));
+            ekf.update_gyro(0.012, params.gyro_noise_std.powi(2), None);
         }
         assert!((ekf.x[BIAS] - 0.012).abs() < 1e-3, "bias {}", ekf.x[BIAS]);
         assert!(ekf.x[W].abs() < 1e-3);
@@ -296,10 +309,40 @@ mod tests {
         let mut last = 0.0;
         for _ in 0..100 {
             ekf.predict_rates(0.02, &params);
-            ekf.update_speed(1.0, 1e-4);
+            ekf.update_speed(1.0, 1e-4, None);
             ekf.integrate(0.02, &params);
             assert!(ekf.p[(X, X)] > last);
             last = ekf.p[(X, X)];
         }
+    }
+
+    #[test]
+    fn outliers_beyond_the_gate_are_rejected() {
+        let params = Params::default();
+        let mut ekf = moving(0.5, -0.35);
+        ekf.p[(W, W)] = 1e-4; // a converged yaw rate
+        let before = ekf.clone();
+        // 0.3 rad/s off with a 0.005 rad/s sensor: far beyond 5 sigma.
+        assert!(!ekf.update_yaw_rate(-0.05, 0.005f64.powi(2), Some(params.innovation_gate)));
+        assert_eq!(ekf, before);
+        assert!(ekf.update_yaw_rate(-0.35, 0.005f64.powi(2), Some(params.innovation_gate)));
+        // Without a gate it is applied.
+        assert!(ekf.update_yaw_rate(-0.05, 0.005f64.powi(2), None));
+    }
+
+    #[test]
+    fn rate_measurements_never_move_the_pose() {
+        let params = Params::default();
+        let mut ekf = moving(1.0, 0.2);
+        for _ in 0..200 {
+            ekf.predict_rates(0.02, &params);
+            ekf.update_speed(1.0, 1e-3, None);
+            ekf.integrate(0.02, &params);
+        }
+        let pose = (ekf.x[X], ekf.x[Y], ekf.x[YAW]);
+        ekf.update_speed(1.3, 1e-3, None);
+        ekf.update_gyro(0.5, 1e-4, None);
+        ekf.update_standstill();
+        assert_eq!((ekf.x[X], ekf.x[Y], ekf.x[YAW]), pose);
     }
 }

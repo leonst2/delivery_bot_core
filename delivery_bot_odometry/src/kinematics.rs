@@ -70,11 +70,15 @@ impl WheelReading {
     /// 1/m, curvature of the rear-axle centre's path from the two steering angles, averaged. Each front wheel points
     /// perpendicular to its line to the turn centre: tan(d_left) = L / (R - t/2), tan(d_right) = L / (R + t/2).
     pub fn curvature(&self, wheelbase: f64, track: f64) -> f64 {
+        let (left, right) = self.steering_curvatures(wheelbase, track);
+        0.5 * (left + right)
+    }
+
+    /// 1/m, the curvature each front wheel's angle implies on its own (equal for Ackermann steering).
+    pub fn steering_curvatures(&self, wheelbase: f64, track: f64) -> (f64, f64) {
         let half = 0.5 * track;
         let (tl, tr) = (self.steer_left.tan(), self.steer_right.tan());
-        let left = tl / (wheelbase + half * tl);
-        let right = tr / (wheelbase - half * tr);
-        0.5 * (left + right)
+        (tl / (wheelbase + half * tl), tr / (wheelbase - half * tr))
     }
 }
 
@@ -310,5 +314,30 @@ mod tests {
         s.velocity.clear();
         let mut fresh = WheelOdometry::default();
         assert!(fresh.update(&s, &p).unwrap_err().contains("rear_"));
+    }
+
+    #[test]
+    fn each_front_wheel_gives_its_own_curvature() {
+        let p = Params::default();
+        let (l, r) = steering_angles(0.5, p.wheelbase, p.track);
+        let ackermann = WheelReading {
+            rear_left: 1.0,
+            rear_right: 1.0,
+            steer_left: l,
+            steer_right: r,
+            standstill: false,
+            from_encoders: true,
+        };
+        let (kl, kr) = ackermann.steering_curvatures(p.wheelbase, p.track);
+        assert!((kl - 0.5).abs() < 1e-12 && (kr - 0.5).abs() < 1e-12);
+        // A stalled left servo at the left lock while the right wheel steers right: the mean looks straight.
+        let stalled = WheelReading {
+            steer_left: steering_angles(0.8, p.wheelbase, p.track).0,
+            steer_right: steering_angles(-0.8, p.wheelbase, p.track).1,
+            ..ackermann
+        };
+        let (kl, kr) = stalled.steering_curvatures(p.wheelbase, p.track);
+        assert!((kl - kr).abs() > p.max_steering_mismatch);
+        assert!(stalled.curvature(p.wheelbase, p.track).abs() < 0.05);
     }
 }

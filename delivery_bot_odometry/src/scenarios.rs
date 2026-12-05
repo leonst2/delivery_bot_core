@@ -160,3 +160,64 @@ fn the_true_error_stays_within_three_sigma() {
     );
     assert!(fraction >= 0.99, "{:.2} % within 3 sigma", fraction * 100.0);
 }
+
+/// delivery_bot_core#47: grid steps like the step controller's (up at 0.5 m/s², then an instant stop), with the
+/// sim's noise. Speed innovations at every speed change used to shift the position through the wheel scale's
+/// correlation with it: 10-15 % too far in the simulation.
+#[test]
+fn grid_steps_with_instant_stops_keep_the_distance() {
+    let mut legs = Vec::new();
+    for _ in 0..20 {
+        legs.push(Leg::new(1.6, 0.6, 0.0).with_accel(0.5));
+        legs.push(Leg::new(1.0, 0.0, 0.0).with_accel(20.0));
+    }
+    for seed in 0..5 {
+        let (drift, yaw) = relative_drift(&legs, Some(Noise::sim(seed)));
+        assert!(drift < 0.02, "seed {seed}: drift {:.2} %", drift * 100.0);
+        assert!(
+            yaw < 3f64.to_radians(),
+            "seed {seed}: yaw error {:.2} deg",
+            yaw.to_degrees()
+        );
+    }
+}
+
+/// delivery_bot_core#47: in the simulation the left steering servo stalls at its left lock while the robot reverses
+/// in a right turn. The two front wheels then point at different turn centres, the mean curvature looks straight,
+/// and the steering yaw rate contradicted the gyro by about 0.3 rad/s. It must neither throw the position (it did
+/// by 2.5 m in one step) nor end up in the estimate.
+#[test]
+fn a_stalled_steering_servo_does_not_throw_the_position() {
+    let params = Params::default();
+    let lock = crate::kinematics::steering_angles(0.8, params.wheelbase, params.track).0;
+    let legs = vec![
+        Leg::new(3.0, 0.5, 0.8),
+        Leg::new(1.5, 0.0, 0.8),
+        Leg::new(3.0, -0.5, -0.7).with_stuck_left_steering(lock),
+        Leg::new(1.5, 0.0, -0.7),
+        Leg::new(3.0, 0.5, 0.8),
+        Leg::new(1.5, 0.0, 0.0),
+    ];
+    let steps = synth::drive(&legs, Some(Noise::sim(3)), &params);
+    let mut odom = Odometry::new(params);
+    let mut out = Vec::new();
+    let mut problems = Vec::new();
+    for step in &steps {
+        out.extend(odom.add_joints(step.joints.clone()));
+        out.extend(odom.add_imu(step.imu));
+        problems.extend(odom.problem.take());
+    }
+    for pair in out.windows(2) {
+        let jump = (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y);
+        assert!(jump < 0.03, "position jumped {jump:.3} m in one step");
+    }
+    let (last, step) = (out.last().unwrap(), steps.last().unwrap());
+    let drift = position_error(last, step) / step.truth.distance;
+    assert!(drift < 0.03, "drift {:.2} %", drift * 100.0);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("steering angles disagree")),
+        "the stalled servo is reported"
+    );
+}

@@ -8,6 +8,8 @@ pub mod kinematics;
 pub mod params;
 
 #[cfg(test)]
+mod replay;
+#[cfg(test)]
 mod scenarios;
 #[cfg(test)]
 mod synth;

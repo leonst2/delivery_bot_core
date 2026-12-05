@@ -48,7 +48,7 @@ pub struct Estimate {
 #[derive(Clone, Debug)]
 pub struct Odometry {
     params: Params,
-    ekf: Option<Ekf>,
+    pub(crate) ekf: Option<Ekf>,
     wheels: WheelOdometry,
     joints: VecDeque<JointSample>,
     imus: VecDeque<ImuSample>,
@@ -58,10 +58,12 @@ pub struct Odometry {
     /// Stamp of the latest measurements.
     processed: Option<i64>,
     /// s, the interval up to `processed`, not yet integrated into position and heading.
-    pending: f64,
+    pub(crate) pending: f64,
     standstill: bool,
     /// Number of clock resets so far.
     pub resets: u64,
+    /// Measurements rejected as outliers so far (innovation beyond `innovation_gate`).
+    pub rejected: u64,
     /// The latest problem (a dropped or unusable sample), for the heartbeat. The caller clears it.
     pub problem: Option<String>,
 }
@@ -81,6 +83,7 @@ impl Odometry {
             pending: 0.0,
             standstill: true,
             resets: 0,
+            rejected: 0,
             problem: None,
         }
     }
@@ -198,8 +201,16 @@ impl Odometry {
             self.problem = Some("dropped /imu: older than the processed joint states".into());
             return;
         }
+        let gate = Some(self.params.innovation_gate);
+        let var = self.params.gyro_noise_std.powi(2);
         if let Some(ekf) = self.ekf.as_mut() {
-            ekf.update_gyro(sample.gyro_z, self.params.gyro_noise_std.powi(2));
+            if !ekf.update_gyro(sample.gyro_z, var, gate) {
+                self.rejected += 1;
+                self.problem = Some(format!(
+                    "rejected /imu gyro {:.3} rad/s: outlier",
+                    sample.gyro_z
+                ));
+            }
         }
     }
 
@@ -222,32 +233,51 @@ impl Odometry {
         }
         let wheels_only = self.imu_absent();
         let p = &self.params;
+        let gate = Some(p.innovation_gate);
         let ekf = self.ekf.as_mut()?;
+        let mut rejected: Vec<&str> = Vec::new();
         let speed = reading.speed();
         let speed_var = 0.5 * p.wheel_speed_std.powi(2) + (p.wheel_slip_std * speed).powi(2);
         self.standstill = reading.standstill;
         if reading.standstill {
             ekf.update_standstill();
-        } else {
-            ekf.update_speed(speed, speed_var);
+        } else if !ekf.update_speed(speed, speed_var, gate) {
+            rejected.push("wheel speed");
         }
         // The wheels' yaw rates err systematically in turns (slip, the bicycle model), and with the IMU the filter
         // would pull the gyro bias towards that error. So with an IMU they count only on straights (and the bias is
         // also learned at standstill); in turns the gyro alone measures the yaw rate.
-        let curvature = reading.curvature(p.wheelbase, p.track);
-        let straight = curvature.abs() < p.wheel_yaw_max_curvature;
+        // A stalled steering servo (seen in the simulation while reversing) leaves the two front wheels pointing at
+        // different turn centres; their mean curvature then means nothing, and "straight" can't be judged from it.
+        let (left, right) = reading.steering_curvatures(p.wheelbase, p.track);
+        let steering_ok = (left - right).abs() <= p.max_steering_mismatch;
+        let curvature = 0.5 * (left + right);
+        let straight = steering_ok && curvature.abs() < p.wheel_yaw_max_curvature;
+        if !steering_ok && !reading.standstill {
+            self.problem = Some(format!(
+                "front steering angles disagree (curvature left {left:.2}, right {right:.2} 1/m): steering not used"
+            ));
+        }
         if !reading.standstill && (wheels_only || straight) {
             // Yaw rate from the rear wheels' speed difference.
             let diff_var = (2.0 * p.wheel_speed_std.powi(2)
                 + 2.0 * (p.wheel_slip_std * speed).powi(2))
                 / p.track.powi(2);
-            ekf.update_yaw_rate(reading.differential_yaw_rate(p.track), diff_var);
+            if !ekf.update_yaw_rate(reading.differential_yaw_rate(p.track), diff_var, gate) {
+                rejected.push("rear-wheel yaw rate");
+            }
             // Yaw rate from the steering angles (bicycle model).
             let curvature_std = p.steering_std / p.wheelbase / std::f64::consts::SQRT_2;
             let steer_var = (speed * curvature_std).powi(2)
                 + (p.steering_model_std * speed * curvature).powi(2)
                 + curvature.powi(2) * speed_var;
-            ekf.update_yaw_rate(speed * curvature, steer_var);
+            if steering_ok && !ekf.update_yaw_rate(speed * curvature, steer_var, gate) {
+                rejected.push("steering yaw rate");
+            }
+        }
+        if !rejected.is_empty() {
+            self.rejected += rejected.len() as u64;
+            self.problem = Some(format!("rejected outliers: {}", rejected.join(", ")));
         }
         Some(self.estimate(sample.stamp))
     }
