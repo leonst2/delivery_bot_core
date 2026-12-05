@@ -340,9 +340,13 @@ impl Localizer {
 
     fn update(&mut self, scan: &ScanSample) -> Option<Vec<Output>> {
         let odom = self.odometry_at(scan.stamp)?;
-        // While relocalizing, every scan feeds the search, also at standstill.
+        // While relocalizing or after a poor fit, every scan updates, also at standstill: the filter needs the
+        // information more than it needs fresh motion.
         let relocalizing = self.mcl.as_ref()?.is_relocalizing();
-        if !relocalizing && !self.gate.due(&odom, scan.stamp) {
+        let poor = self
+            .last_report
+            .is_some_and(|r| r.fit < self.params.lost_fit);
+        if !relocalizing && !poor && !self.gate.due(&odom, scan.stamp) {
             return None;
         }
         let laser = match self
@@ -509,6 +513,20 @@ mod tests {
         loc.add_transform("odom", "base_link", 13 * S, odom, false);
         loc.add_scan(scan_at(&truth, 13 * S));
         assert_eq!(loc.updates, 2);
+    }
+
+    #[test]
+    fn poor_fit_keeps_updating_at_standstill() {
+        let mut loc = Localizer::new(Params::default(), settings(Mode::Mcl));
+        loc.set_map(&yard()).unwrap();
+        loc.set_initial_pose(Pose2::new(15.0, 15.0, 2.0), [0.1, 0.1, 0.05]);
+        let truth = Pose2::new(2.0, 2.0, 0.3);
+        let odom = Pose2::default();
+        for k in 1..=3 {
+            loc.add_transform("odom", "base_link", k * S, odom, false);
+            loc.add_scan(scan_at(&truth, k * S));
+        }
+        assert_eq!(loc.updates, 3, "a wrong pose must not wait for motion");
     }
 
     #[test]
