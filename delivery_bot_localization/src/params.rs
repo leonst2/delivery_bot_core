@@ -26,6 +26,8 @@ pub struct Params {
 
     /// Beams used per update, spread evenly over the valid beams of a scan.
     pub beam_count: usize,
+    /// A scan with fewer valid beams doesn't weigh the particles (they only move with odometry).
+    pub min_beams: usize,
     /// m, beams longer than this (or at the scanner's range_max) are skipped.
     pub max_range: f64,
     /// m, standard deviation of a beam endpoint around the nearest obstacle (likelihood field).
@@ -58,6 +60,8 @@ pub struct Params {
     pub found_cluster_weight: f64,
     /// m, radius of the local search around the last estimate that comes before the map-wide one.
     pub reloc_local_radius: f64,
+    /// Updates of local search before the map-wide search starts.
+    pub reloc_local_updates: usize,
     /// rad, the local search only tries headings this close to the last estimate's.
     pub reloc_local_yaw: f64,
     /// Updates for one search pass over the whole map while relocalizing.
@@ -95,6 +99,7 @@ impl Default for Params {
             alpha_trans_trans: 0.05,
             alpha_trans_rot: 0.02,
             beam_count: 60,
+            min_beams: 20,
             max_range: 12.0,
             sigma_hit: 0.1,
             z_hit: 0.9,
@@ -105,12 +110,13 @@ impl Default for Params {
             alpha_slow: 0.01,
             alpha_fast: 0.3,
             lost_ratio: 0.5,
-            lost_fit: 0.15,
+            lost_fit: 0.4,
             lost_updates: 2,
             found_fit: 0.5,
             found_cluster_weight: 0.8,
             reloc_local_radius: 5.0,
             reloc_local_yaw: 30f64.to_radians(),
+            reloc_local_updates: 3,
             reloc_updates: 5,
             reloc_step: 0.35,
             reloc_yaws: 24,
@@ -183,6 +189,7 @@ impl Params {
             ("min_particles", self.min_particles),
             ("beam_count", self.beam_count),
             ("reloc_updates", self.reloc_updates),
+            ("reloc_local_updates", self.reloc_local_updates),
             ("reloc_yaws", self.reloc_yaws),
             ("reloc_beams", self.reloc_beams),
             ("reloc_keep", self.reloc_keep),

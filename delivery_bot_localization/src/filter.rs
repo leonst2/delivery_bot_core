@@ -43,7 +43,8 @@ pub struct Estimate {
 /// What one update did (for the heartbeat and the logs).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UpdateReport {
-    /// Per-beam scan fit in (0, 1]: the geometric mean beam likelihood of the mean particle weight.
+    /// Per-beam scan fit in (0, 1]: the geometric mean beam likelihood of the mean particle weight (NaN when the
+    /// scan wasn't used).
     pub fit: f64,
     pub beams: usize,
     pub particles: usize,
@@ -51,6 +52,8 @@ pub struct UpdateReport {
     /// Particles replaced by search hypotheses (relocalization).
     pub injected: usize,
     pub relocalizing: bool,
+    /// False when the scan had fewer than `min_beams` valid beams: the particles only moved with odometry.
+    pub measured: bool,
 }
 
 pub struct Mcl {
@@ -64,8 +67,9 @@ pub struct Mcl {
     relocalizing: bool,
     /// Candidates of the map-wide search visited since the relocalization started.
     searched: usize,
-    /// Centre of the local search that comes first when the filter gets lost (its last estimate).
-    local_center: Option<Pose2>,
+    /// Centre of the local search that comes first when the filter gets lost (its last estimate), and the local
+    /// search updates left.
+    local_center: Option<(Pose2, usize)>,
     /// Visiting order of the search candidates (shuffled once), and where the next search continues.
     search_order: Vec<u32>,
     search_cursor: usize,
@@ -211,10 +215,16 @@ impl Mcl {
             resampled: false,
             injected: 0,
             relocalizing: self.relocalizing,
+            measured: false,
         };
-        if points.is_empty() || n == 0 {
+        // Too few beams (an open square: the scanner sees nothing within range) say nothing about the pose, and
+        // fit any pose alike. Weighing with them would only invite look-alike poses; the particles keep moving with
+        // odometry until the scanner sees structure again.
+        if points.len() < self.params.min_beams || n == 0 {
+            report.fit = f64::NAN;
             return report;
         }
+        report.measured = true;
 
         // Correction in log space.
         let field = &self.field;
@@ -258,6 +268,7 @@ impl Mcl {
             // After the local search alone, or after a full map-wide pass (so that the true pose gets its chance
             // against the city's look-alike places).
             let pass_done = self.searched == 0 || self.searched >= self.search_order.len();
+            // (searched stays 0 during the local updates)
             if pass_done
                 && estimate.cluster_weight >= self.params.found_cluster_weight
                 && self.cluster_fit(&estimate.pose, points) >= self.params.found_fit
@@ -271,7 +282,7 @@ impl Mcl {
         {
             self.relocalizing = true;
             self.searched = 0;
-            self.local_center = Some(self.estimate().pose);
+            self.local_center = Some((self.estimate().pose, self.params.reloc_local_updates));
         }
         report.relocalizing = self.relocalizing;
 
@@ -467,7 +478,10 @@ impl Mcl {
     /// The second value is the heading of the local search's centre (None: every heading).
     fn next_candidates(&mut self) -> (Vec<usize>, Option<f64>) {
         let candidates = self.field.candidates();
-        if let Some(center) = self.local_center.take() {
+        if let Some((center, left)) = self.local_center.take() {
+            if left > 1 {
+                self.local_center = Some((center, left - 1));
+            }
             let r2 = self.params.reloc_local_radius * self.params.reloc_local_radius;
             let mut local: Vec<(f64, usize)> = candidates
                 .iter()
@@ -565,6 +579,32 @@ impl Mcl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_scans_only_predict() {
+        use crate::field::OccupancyMap;
+        let (w, h) = (100, 100);
+        let mut data = vec![0i8; w * h];
+        data[50 * w + 80] = 100;
+        let map = OccupancyMap {
+            width: w,
+            height: h,
+            resolution: 0.1,
+            origin: Pose2::default(),
+            data,
+        };
+        let params = Params::default();
+        let mut mcl = Mcl::new(params.clone(), LikelihoodField::new(&map, &params).unwrap());
+        mcl.init_gaussian(&Pose2::new(5.0, 5.0, 0.0), [0.3, 0.3, 0.1]);
+        let before: Vec<f64> = mcl.particles().iter().map(|p| p.weight).collect();
+        let points = vec![(3.0, 0.0); params.min_beams - 1];
+        for _ in 0..5 {
+            let report = mcl.update(&points);
+            assert!(!report.measured && report.fit.is_nan() && !report.relocalizing);
+        }
+        let after: Vec<f64> = mcl.particles().iter().map(|p| p.weight).collect();
+        assert_eq!(before, after);
+    }
 
     #[test]
     fn kld_grows_with_the_bins() {

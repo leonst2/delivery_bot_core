@@ -295,19 +295,25 @@ fn tracks_and_recovers_in_the_city() {
 
 #[test]
 fn recovers_from_a_wrong_start_in_the_city() {
-    // As in the simulation: the filter starts at the map origin, the robot stands 2 m away. The local search finds
-    // the true pose before the map-wide one could pick a look-alike place.
+    // As in the simulation: the filter starts at the map origin, the robot stands 2 m away on the plaza, where the
+    // scanner sees almost nothing (four corner posts beyond 7 m). The filter keeps the start pose with odometry until
+    // the robot sees structure, then the local search finds the true pose (the map-wide one could pick a look-alike).
     let map = city();
     let probe = World::new(map.clone(), Pose2::default(), 0);
     let truth = probe.open_pose_near(-2.0, 0.0, 0.0, 1.0);
     let mut run = Run::new(map, truth, Params::default(), 6);
     run.mcl
         .init_gaussian(&Pose2::new(0.0, 0.0, 0.0), [0.25, 0.25, 0.1]);
-    run.run_updates(30);
+    run.run_updates(200);
     run.report("city wrong start");
-    for (k, s) in run.samples.iter().take(12).enumerate() {
+    let first_measured = run
+        .samples
+        .iter()
+        .position(|s| !s.fit.is_nan())
+        .expect("the robot reaches structure");
+    for (k, s) in run.samples[first_measured..].iter().take(8).enumerate() {
         eprintln!(
-            "  start +{}: error {:.2} m / {:.1} deg, fit {:.3}, relocalizing {}",
+            "  measured +{}: error {:.2} m / {:.1} deg, fit {:.3}, relocalizing {}",
             k + 1,
             s.position_error(),
             s.yaw_error_deg(),
@@ -315,10 +321,10 @@ fn recovers_from_a_wrong_start_in_the_city() {
             s.relocalizing
         );
     }
-    let settled = run.updates_to_settle(0);
+    let settled = run.updates_to_settle(first_measured);
     assert!(
         settled.is_some_and(|n| n <= 10),
-        "settled after {settled:?} updates"
+        "settled {settled:?} updates after the first scan with structure (update {first_measured})"
     );
 }
 

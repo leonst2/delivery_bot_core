@@ -180,6 +180,13 @@ impl State {
             );
         }
         match &loc.last_report {
+            Some(r) if !r.measured => (
+                Heartbeat::OK,
+                format!(
+                    "{} updates; last scan had only {} valid beams: odometry only",
+                    loc.updates, r.beams
+                ),
+            ),
             Some(r) => (
                 Heartbeat::OK,
                 format!(
@@ -227,6 +234,7 @@ fn declare_params(node: &Node) -> Result<Params> {
         alpha_trans_trans: f("alpha_trans_trans", d.alpha_trans_trans)?,
         alpha_trans_rot: f("alpha_trans_rot", d.alpha_trans_rot)?,
         beam_count: n("beam_count", d.beam_count)?,
+        min_beams: n("min_beams", d.min_beams)?,
         max_range: f("max_range", d.max_range)?,
         sigma_hit: f("sigma_hit", d.sigma_hit)?,
         z_hit: f("z_hit", d.z_hit)?,
@@ -243,6 +251,7 @@ fn declare_params(node: &Node) -> Result<Params> {
         found_cluster_weight: f("found_cluster_weight", d.found_cluster_weight)?,
         reloc_local_radius: f("reloc_local_radius", d.reloc_local_radius)?,
         reloc_local_yaw: f("reloc_local_yaw", d.reloc_local_yaw)?,
+        reloc_local_updates: n("reloc_local_updates", d.reloc_local_updates)?,
         reloc_updates: n("reloc_updates", d.reloc_updates)?,
         reloc_step: f("reloc_step", d.reloc_step)?,
         reloc_yaws: n("reloc_yaws", d.reloc_yaws)?,
