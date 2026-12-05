@@ -109,6 +109,9 @@ struct State {
 
 impl State {
     fn collect_problem(&mut self) {
+        for line in self.localizer.log.drain(..) {
+            println!("{line}");
+        }
         if let Some(problem) = self.localizer.problem.take() {
             self.last_problem = Some((Instant::now(), problem));
         }
@@ -312,6 +315,11 @@ fn main() -> Result<()> {
         ),
     };
     let scan_topic = string("scan_topic", "/scan/filtered")?;
+    let log_updates: bool = node
+        .declare_parameter("log_updates")
+        .default(false)
+        .mandatory()?
+        .get();
     let heartbeat_period: f64 = node
         .declare_parameter("heartbeat_period")
         .default(0.25)
@@ -321,8 +329,10 @@ fn main() -> Result<()> {
     let expected_frame = settings.map_frame.clone();
     let odom_frame = settings.odom_frame.clone();
 
+    let mut localizer = Localizer::new(params, settings);
+    localizer.log_updates = log_updates;
     let state = Arc::new(Mutex::new(State {
-        localizer: Localizer::new(params, settings),
+        localizer,
         scan_topic: scan_topic.clone(),
         first_scan: None,
         first_ground_truth: None,

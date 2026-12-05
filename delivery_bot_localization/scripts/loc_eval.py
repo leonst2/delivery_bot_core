@@ -43,8 +43,9 @@ def wrap(angle):
 
 
 class LocEval(Node):
-    def __init__(self, jump, max_position, max_yaw_deg):
+    def __init__(self, jump, max_position, max_yaw_deg, verbose=False):
         super().__init__('loc_eval')
+        self.verbose = verbose
         self.jump = jump
         self.max_position = max_position
         self.max_yaw = math.radians(max_yaw_deg)
@@ -103,6 +104,9 @@ class LocEval(Node):
             sx, sy, syaw = (math.sqrt(max(c[k], 1e-12)) for k in (0, 7, 35))
             within = abs(ex) <= 3 * sx and abs(ey) <= 3 * sy and abs(eyaw) <= 3 * syaw
             self.samples.append((t * 1e-9, math.hypot(ex, ey), abs(eyaw), within))
+            if self.verbose:
+                print(f'{t * 1e-9:.3f}: truth ({x:.2f}, {y:.2f}, {math.degrees(yaw):.1f} deg), error '
+                      f'{math.hypot(ex, ey):.3f} m / {math.degrees(abs(eyaw)):.2f} deg', flush=True)
         self.pending = keep
 
     def ok(self, sample):
@@ -147,9 +151,10 @@ def main():
     parser.add_argument('--jump', type=float, default=1.0, help='m, ground-truth jump that counts as a teleport')
     parser.add_argument('--max-position', type=float, default=0.15, help='m, tracking accuracy')
     parser.add_argument('--max-yaw', type=float, default=2.0, help='deg, tracking accuracy')
+    parser.add_argument('--verbose', action='store_true', help='print every matched update')
     args, ros_args = parser.parse_known_args()
     rclpy.init(args=ros_args)
-    node = LocEval(args.jump, args.max_position, args.max_yaw)
+    node = LocEval(args.jump, args.max_position, args.max_yaw, args.verbose)
     deadline = time.monotonic() + args.duration
     try:
         while rclpy.ok() and time.monotonic() < deadline:

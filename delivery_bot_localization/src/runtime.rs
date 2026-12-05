@@ -116,6 +116,10 @@ pub struct Localizer {
     pub resets: u64,
     /// The latest problem, for the heartbeat (the node takes it).
     pub problem: Option<String>,
+    /// Log lines for the node (relocalization started or ended; with `log_updates`, every update).
+    pub log: Vec<String>,
+    /// Log every update, not only relocalization changes.
+    pub log_updates: bool,
 }
 
 /// Standard deviations (x, y, yaw) reported on /pose in ground-truth mode.
@@ -143,6 +147,8 @@ impl Localizer {
             laser_from_parameter: false,
             resets: 0,
             problem: None,
+            log: Vec::new(),
+            log_updates: false,
         }
     }
 
@@ -388,6 +394,24 @@ impl Localizer {
         self.last_update_time = start.elapsed();
         self.gate.done(odom, scan.stamp);
         self.correction = Some(map_to_odom(&estimate.pose, &odom));
+        let was_relocalizing = self.last_report.is_some_and(|r| r.relocalizing);
+        if report.relocalizing != was_relocalizing || self.log_updates {
+            let what = match (was_relocalizing, report.relocalizing) {
+                (false, true) => "lost: relocalizing",
+                (true, false) => "relocalized",
+                _ => "update",
+            };
+            self.log.push(format!(
+                "{what} at stamp {:.3}: estimate ({:.2}, {:.2}, {:.1} deg), fit {:.3}, {} beams, {} particles",
+                scan.stamp as f64 * 1e-9,
+                estimate.pose.x,
+                estimate.pose.y,
+                estimate.pose.yaw.to_degrees(),
+                report.fit,
+                report.beams,
+                report.particles
+            ));
+        }
         self.last_report = Some(report);
         self.updates += 1;
         Some(vec![
