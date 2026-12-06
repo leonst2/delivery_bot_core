@@ -93,7 +93,11 @@ def comparable(result):
 
 
 @pytest.fixture
-def ros():
+def ros(monkeypatch):
+    # Keep the test's graph to itself: a running stack or simulation on the same machine (e.g. its latched /map)
+    # would otherwise reach the recorder.
+    monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
+    monkeypatch.setenv('ROS_DOMAIN_ID', '87')
     rclpy.init()
     yield
     rclpy.try_shutdown()
@@ -146,3 +150,27 @@ def test_live_and_bag_give_the_same_report(ros, tmp_path):
     assert written['source'] == 'live'
     assert comparable(written) == comparable(offline[0])
     assert 'runs_started' in live[-1]
+
+
+def test_bag_with_a_wall_clock_map_and_stale_latched_states(tmp_path):
+    """Seen in the sim: the bag starts with the previous session's latched state (a later stamp), the executive's
+    FAILED at stamp 0 after the clock reset, and a /map stamped with wall time. None of it may cut the run short."""
+    from nav_msgs.msg import OccupancyGrid
+    from synth import state
+
+    grid = OccupancyGrid()
+    grid.header.stamp = stamp(1_796_569_574_000_000_000)
+    grid.header.frame_id = 'map'
+    grid.info.resolution, grid.info.width, grid.info.height = 0.5, 4, 4
+    grid.info.origin.position.x = grid.info.origin.position.y = -100.0
+    grid.info.origin.orientation.w = 1.0
+    grid.data = [0] * 16
+    stale = [(ev.STATE, to_msg(ev.Event(e.stamp + 60 * 1_000_000_000, ev.STATE, e.data)), 1)
+             for e in [state(0, ev.MOVE_ONE_STEP)]]
+    reset = [(ev.STATE, to_msg(state(0, ev.FAILED)), 2)]
+    messages = [(ev.MAP, grid, 0)] + stale + reset + recording()
+    write_bag(tmp_path / 'bag', messages)
+    results = recorder.evaluate_bag(str(tmp_path / 'bag'), Params())
+    assert [r['outcome'] for r in results] == ['done']
+    assert results[0]['metrics']['time_to_goal_s'] == pytest.approx(8.2)
+    assert results[0]['metrics']['clearance']['static_min_m'] == pytest.approx(Params().clearance_search)

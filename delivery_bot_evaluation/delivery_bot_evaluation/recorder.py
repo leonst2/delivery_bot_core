@@ -156,7 +156,8 @@ def evaluate_bag(uri: str, params: Params, timeout_s: float = DEFAULT_TIMEOUT,
         if event is None:
             continue
         evaluator.add(event)
-        results += evaluator.ready(evaluator.latest)
+        if evaluator.clock is not None:  # the truth follows the simulation clock, like /clock in the live node
+            results += evaluator.ready(evaluator.clock)
     return results + evaluator.finish()
 
 

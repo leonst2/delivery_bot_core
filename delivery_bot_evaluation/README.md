@@ -99,8 +99,8 @@ Floats are rounded to 6 decimals, and keys are sorted.
 The live node and `--bag` feed the same engine (`evaluator`):
 - States go to the run segmenter in arrival order.
 - Every other message is buffered.
-- A closed run is evaluated once the stream (live: the node's clock, `/clock` in sim; bag: the newest stamp) is
-  `2 × margin` past its end. Samples that arrive up to one `margin` late still count.
+- A closed run is evaluated once the stream (live: the node's clock, `/clock` in sim; bag: the newest
+  `/ground_truth/odom` stamp, which follows the same clock) is `2 × margin` past its end. Samples that arrive up to one `margin` late still count.
 
 A bag recorded next to the live recorder therefore gives the same report, apart from `source` and `cpu_s`
 (`test_recorder.py` checks this). Record the topics above, with `/grid_step/state` and `/map` as transient-local

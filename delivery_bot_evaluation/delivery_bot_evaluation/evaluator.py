@@ -24,7 +24,8 @@ class Evaluator:
         self.grid: ev.OccupancyMap | None = None
         self.buffer: list[ev.Event] = []
         self.pending: list[tuple[Run, dict | None, dict | None]] = []  # (run, cpu at start, cpu at end)
-        self.latest: int | None = None
+        self.latest: int | None = None  # newest stamp of any input except /map
+        self.clock: int | None = None  # newest /ground_truth/odom stamp: stream time without a /clock (bags)
         self.reports: list[dict] = []
         self._cpu_start: dict | None = None
         self._seq = 0
@@ -34,8 +35,10 @@ class Evaluator:
     def add(self, event: ev.Event):
         event = ev.Event(event.stamp, event.topic, event.data, self._seq)
         self._seq += 1
-        if self.latest is None or event.stamp > self.latest:
-            self.latest = event.stamp
+        if event.topic != ev.MAP and (self.latest is None or event.stamp > self.latest):
+            self.latest = event.stamp  # a latched map may carry any stamp (even wall time), so it doesn't count
+        if event.topic == ev.TRUTH and (self.clock is None or event.stamp > self.clock):
+            self.clock = event.stamp
         if event.topic == ev.MAP:
             self.grid = event.data
         elif event.topic == ev.STATE:
