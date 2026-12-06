@@ -125,12 +125,13 @@ Hybrid-A* over (x, y, heading bin, driving direction):
 8 m streets, parked cars, clutter), 100 street-to-street queries with headings along the street (either direction,
 ±25°) and at least 0.1 m clearance; every path is also smoothed and validated, and the time includes the smoothing.
 Release on arm64: median 55 ms, p95 0.68 s, no failures; smoothing median 9 ms, p95 34 ms, cost −7 % (median). The
-test asserts
-p95 < 1 s in optimised builds, scaled up (at most 2×) on machines that check poses more slowly than a reference about
-20 % faster than the x86_64 CI runner, so a slow shared runner doesn't fail the test (CI: p95 0.94–1.04 s against a
-limit of 1.2–1.5 s, before smoothing was added), and smoothing p95 < 100 ms with the same scaling. With uniformly
-random headings (goals across the street next to a parked car) p95 is
-about 0.66 s.
+test asserts on every machine that the search work stays put: expansions p95 ≤ 30500 and total ≤ 800000 (measured
+27656 / 726799 on arm64, 27661 / 726841 on x86_64). Outside CI it also asserts p95 < 1 s in optimised builds, scaled
+up (at most 2×) on machines that check poses more slowly than a reference about 20 % faster than the x86_64 CI
+runner, and smoothing p95 < 100 ms with the same scaling; on a machine more than 2× slower the timing is only logged.
+In CI (`CI` set) the timing is only logged: shared runners slowed the planning by up to 2.3× while the pose-check
+probe saw 1.65×, so no scaling made it reliable. With uniformly random headings (goals across the street next to a
+parked car) p95 is about 0.66 s.
 
 How the defaults were chosen: at weight 1.0 the search explored tens of thousands of nodes per query (1–2 s and more),
 because the heuristic doesn't know about manoeuvres in tight streets; traces showed 60–70 % of the expansions within

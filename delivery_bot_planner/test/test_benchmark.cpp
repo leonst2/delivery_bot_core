@@ -7,7 +7,9 @@
 // regression. The planner is deterministic (built with -ffp-contract=off), so the work per query (expansions) doesn't
 // depend on the machine's speed and is checked everywhere; it catches a search that got worse whatever the runner.
 // On a machine more than kMaxSlowdown slower than the reference (a degraded shared runner measured 1.4 M/s) the
-// timing says nothing about the planner, so it is logged but not asserted.
+// timing says nothing about the planner, so it is logged but not asserted. Nor is it asserted in CI (the CI
+// environment variable is set): on shared runners the planning ran 2.3x slower than usual while the pose check
+// measured only 1.65x, so the scaling can't make the timing reliable there. The expansions are checked in CI too.
 
 #include <gtest/gtest.h>
 
@@ -15,6 +17,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <random>
 #include <vector>
@@ -208,6 +211,9 @@ TEST(Benchmark, NinetyFivePercentUnderOneSecond)
   EXPECT_LE(expansions_p95, kMaxExpansionsP95);
   EXPECT_LE(expansions_total, kMaxExpansionsTotal);
 #ifdef __OPTIMIZE__
+  if (std::getenv("CI") != nullptr) {  // NOLINT(concurrency-mt-unsafe): read once, no thread changes the environment
+    GTEST_SKIP() << "CI: planning time not asserted on shared runners, expansions checked";
+  }
   if (measured_slowdown > kMaxSlowdown) {
     GTEST_SKIP() << "machine " << measured_slowdown << "x slower than the reference (limit " << kMaxSlowdown
                  << "x): planning time not asserted, expansions checked";
