@@ -1,0 +1,473 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/leonst2/delivery_bot_core/delivery_bot_evaluation/schema/run_metrics.schema.json",
+  "title": "delivery_bot run metrics",
+  "description": "One navigation run, written by metrics_recorder (delivery_bot_core#23). Formulas: delivery_bot_evaluation/README.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "end_stamp_ns",
+    "goal",
+    "inputs",
+    "metrics",
+    "notes",
+    "outcome",
+    "params",
+    "run_id",
+    "run_index",
+    "schema_version",
+    "source",
+    "start_stamp_ns"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^run[0-9]{3,}_[0-9]+$"
+    },
+    "run_index": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "source": {
+      "enum": [
+        "live",
+        "bag"
+      ]
+    },
+    "start_stamp_ns": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "end_stamp_ns": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "outcome": {
+      "enum": [
+        "done",
+        "failed",
+        "cancelled",
+        "preempted",
+        "timeout",
+        "clock_reset",
+        "incomplete"
+      ]
+    },
+    "goal": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "x",
+            "y"
+          ],
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          }
+        }
+      ]
+    },
+    "params": {
+      "type": "object",
+      "additionalProperties": {
+        "type": [
+          "number",
+          "string",
+          "boolean"
+        ]
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "clearance",
+        "collisions",
+        "cpu_s",
+        "cross_track",
+        "goal_error_m",
+        "localization",
+        "odometry",
+        "path",
+        "planning_time",
+        "replans",
+        "step_length",
+        "steps",
+        "success",
+        "time_to_goal_s",
+        "tracking",
+        "yield_time_s",
+        "yields"
+      ],
+      "properties": {
+        "success": {
+          "type": "boolean"
+        },
+        "goal_error_m": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "time_to_goal_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "path": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "driven_m",
+            "planned_m",
+            "ratio"
+          ],
+          "properties": {
+            "driven_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "planned_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "ratio": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "steps": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "replans": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "yields": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "yield_time_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "planning_time": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "count",
+            "max_s",
+            "mean_s"
+          ],
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "mean_s": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_s": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "step_length": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "count",
+            "max_abs_error_m",
+            "mean_error_m",
+            "rms_error_m"
+          ],
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "mean_error_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "rms_error_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_abs_error_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "cross_track": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "count",
+            "max_m",
+            "rms_m"
+          ],
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "rms_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "clearance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "dynamic_min_m",
+            "static_min_m"
+          ],
+          "properties": {
+            "dynamic_min_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "static_min_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "collisions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "count",
+            "objects"
+          ],
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "objects": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "count",
+                  "object",
+                  "tag"
+                ],
+                "properties": {
+                  "object": {
+                    "type": "string"
+                  },
+                  "tag": {
+                    "type": "string"
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "localization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "count",
+            "max_position_error_m",
+            "max_yaw_error_rad",
+            "mean_position_error_m",
+            "mean_yaw_error_rad"
+          ],
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "mean_position_error_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_position_error_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "mean_yaw_error_rad": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_yaw_error_rad": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "odometry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "drift_per_metre",
+            "final_position_error_m",
+            "final_yaw_error_rad",
+            "max_position_error_m"
+          ],
+          "properties": {
+            "final_position_error_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "final_yaw_error_rad": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_position_error_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "drift_per_metre": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "tracking": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "false_per_frame",
+            "false_tracks",
+            "frames",
+            "matches",
+            "missed_per_frame",
+            "missed_tracks",
+            "position_rmse_m"
+          ],
+          "properties": {
+            "frames": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "matches": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "position_rmse_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "false_tracks": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "missed_tracks": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "false_per_frame": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "missed_per_frame": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "cpu_s": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
