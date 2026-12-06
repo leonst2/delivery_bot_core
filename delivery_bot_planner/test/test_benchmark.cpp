@@ -4,8 +4,8 @@
 //
 // The 1 s limit holds on a reference machine. Shared CI runners vary by 20 % and more between runs, so the limit is
 // scaled by how much slower this machine checks poses than the reference: the same search on a slower runner is not a
-// regression. The planner is deterministic (built with -ffp-contract=off), so the work per query (expansions) is the
-// same on every machine and is checked everywhere; it catches a search that got worse independently of the runner.
+// regression. The planner is deterministic (built with -ffp-contract=off), so the work per query (expansions) doesn't
+// depend on the machine's speed and is checked everywhere; it catches a search that got worse whatever the runner.
 // On a machine more than kMaxSlowdown slower than the reference (a degraded shared runner measured 1.4 M/s) the
 // timing says nothing about the planner, so it is logged but not asserted.
 
@@ -66,9 +66,9 @@ constexpr double kReferenceChecksPerSecond = 12.0e6;
 // The limit scales up to this slowdown. On a slower machine the timing is not asserted; the expansion limits below
 // still guard the search, and a slower collision check shows on every normal runner.
 constexpr double kMaxSlowdown = 2.0;
-// Search work over the benchmark's 100 queries, the same on every machine: measured 27656 (95th percentile) and
-// 726799 (sum), plus 10 % headroom so a small heuristic change doesn't need a new number. A search that expands
-// more than this got worse, whatever the runner.
+// Search work over the benchmark's 100 queries: 27656 (95th percentile) and 726799 (sum) on arm64, 27661 and 726841
+// on the x86_64 CI runner (libm differs in the last bits), plus 10 % headroom so a small heuristic change doesn't
+// need a new number. A search that expands more than this got worse, whatever the runner.
 constexpr std::size_t kMaxExpansionsP95 = 30500;
 constexpr std::size_t kMaxExpansionsTotal = 800000;
 
