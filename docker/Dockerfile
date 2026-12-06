@@ -21,6 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libtinyxml2-dev \
         netcat-openbsd \
         python3-colcon-common-extensions \
+        python3-jsonschema \
         python3-numpy \
         python3-pip \
         python3-pytest \
