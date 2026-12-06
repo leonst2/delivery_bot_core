@@ -4,7 +4,10 @@
 //
 // The 1 s limit holds on a reference machine. Shared CI runners vary by 20 % and more between runs, so the limit is
 // scaled by how much slower this machine checks poses than the reference: the same search on a slower runner is not a
-// regression. The planner is deterministic, so the work per query (expansions) is the same on every machine.
+// regression. The planner is deterministic (built with -ffp-contract=off), so the work per query (expansions) doesn't
+// depend on the machine's speed and is checked everywhere; it catches a search that got worse whatever the runner.
+// On a machine more than kMaxSlowdown slower than the reference (a degraded shared runner measured 1.4 M/s) the
+// timing says nothing about the planner, so it is logged but not asserted.
 
 #include <gtest/gtest.h>
 
@@ -60,9 +63,14 @@ dbg::Pose2 street_pose(std::mt19937 & rng, const dbc::CollisionChecker & checker
 // 20 % absorbs runner noise that this measurement doesn't catch. Faster machines (arm64 dev machine: 15.6 M/s,
 // p95 0.61 s) keep the plain 1 s limit.
 constexpr double kReferenceChecksPerSecond = 12.0e6;
-// A machine more than this much slower than the reference fails the benchmark anyway, so a severe slowdown of the
-// planner can't hide behind a slow machine.
+// The limit scales up to this slowdown. On a slower machine the timing is not asserted; the expansion limits below
+// still guard the search, and a slower collision check shows on every normal runner.
 constexpr double kMaxSlowdown = 2.0;
+// Search work over the benchmark's 100 queries: 27656 (95th percentile) and 726799 (sum) on arm64, 27661 and 726841
+// on the x86_64 CI runner (libm differs in the last bits), plus 10 % headroom so a small heuristic change doesn't
+// need a new number. A search that expands more than this got worse, whatever the runner.
+constexpr std::size_t kMaxExpansionsP95 = 30500;
+constexpr std::size_t kMaxExpansionsTotal = 800000;
 
 // Pose checks per second on `checker`, measured like the collision throughput test (poses with base_link on a free
 // cell, best of three runs), so its numbers compare with kReferenceChecksPerSecond.
@@ -163,17 +171,26 @@ TEST(Benchmark, NinetyFivePercentUnderOneSecond)
       rate = std::min(rate, pose_check_rate(*checker));
     }
   }
-  const double slowdown = std::clamp(kReferenceChecksPerSecond / rate, 1.0, kMaxSlowdown);
+  const double measured_slowdown = kReferenceChecksPerSecond / rate;
+  const double slowdown = std::clamp(measured_slowdown, 1.0, kMaxSlowdown);
   const double limit = 1.0 * slowdown;
   std::vector<double> sorted = seconds;
   std::sort(sorted.begin(), sorted.end());
   const double median = sorted[sorted.size() / 2];
   const double p95 = sorted[sorted.size() * 95 / 100];
   const double worst = sorted.back();
+  std::size_t expansions_total = 0;
+  for (const std::size_t e : expansions) {
+    expansions_total += e;
+  }
   std::sort(expansions.begin(), expansions.end());
+  const std::size_t expansions_p95 = expansions[expansions.size() * 95 / 100];
   std::printf(
-    "planning: %zu queries, median %.3f s, p95 %.3f s, max %.3f s, median expansions %zu, failures %d\n", sorted.size(),
-    median, p95, worst, expansions[expansions.size() / 2], failures);
+    "planning: %zu queries, median %.3f s, p95 %.3f s, max %.3f s, failures %d\n", sorted.size(), median, p95, worst,
+    failures);
+  std::printf(
+    "expansions: median %zu, p95 %zu (limit %zu), total %zu (limit %zu)\n", expansions[expansions.size() / 2],
+    expansions_p95, kMaxExpansionsP95, expansions_total, kMaxExpansionsTotal);
   std::sort(smoothing_seconds.begin(), smoothing_seconds.end());
   const double smoothing_p95 = smoothing_seconds[smoothing_seconds.size() * 95 / 100];
   std::sort(cost_ratios.begin(), cost_ratios.end());
@@ -188,7 +205,13 @@ TEST(Benchmark, NinetyFivePercentUnderOneSecond)
   EXPECT_EQ(failures, 0);
   EXPECT_EQ(short_raw, 0);
   EXPECT_EQ(short_smoothed, 0);
+  EXPECT_LE(expansions_p95, kMaxExpansionsP95);
+  EXPECT_LE(expansions_total, kMaxExpansionsTotal);
 #ifdef __OPTIMIZE__
+  if (measured_slowdown > kMaxSlowdown) {
+    GTEST_SKIP() << "machine " << measured_slowdown << "x slower than the reference (limit " << kMaxSlowdown
+                 << "x): planning time not asserted, expansions checked";
+  }
   EXPECT_LT(p95, limit);
   EXPECT_LT(smoothing_p95, 0.1 * slowdown);  // smoothing is a small part of the budget
 #else
