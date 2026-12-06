@@ -11,7 +11,7 @@ jobs:
   dev-image:
     runs-on: ubuntu-latest
     env:
-      RUN: docker run --rm -v ${{ github.workspace }}:/ws -w /ws -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 delivery_bot_core_dev:jazzy
+      RUN: docker run --rm -v ${{ github.workspace }}:/ws -w /ws -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 -e CI delivery_bot_core_dev:jazzy
     steps:
       - uses: actions/checkout@v4
         with:
