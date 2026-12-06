@@ -177,6 +177,8 @@ fn declare_params(node: &Node) -> Result<Params> {
         yaw_noise: f("yaw_noise", d.yaw_noise)?,
         standstill_speed: f("standstill_speed", d.standstill_speed)?,
         max_encoder_mismatch: f("max_encoder_mismatch", d.max_encoder_mismatch)?,
+        innovation_gate: f("innovation_gate", d.innovation_gate)?,
+        max_steering_mismatch: f("max_steering_mismatch", d.max_steering_mismatch)?,
         imu_timeout: f("imu_timeout", d.imu_timeout)?,
     };
     params

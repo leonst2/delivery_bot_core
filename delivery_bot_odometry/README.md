@@ -52,6 +52,14 @@ sideways).
      (curvature below `wheel_yaw_max_curvature`), or always when there's no IMU.
    - **Standstill:** both rear wheels slower than `standstill_speed` by every source → a tight zero-velocity update
      (v = 0, ω = 0). That also calibrates the gyro bias at every halt. The grid-step loop halts every 0.5 m.
+   - **Steering check:** each front wheel's angle gives its own curvature. If the two differ by more than
+     `max_steering_mismatch` (a stalled servo), the steering isn't used, not even to decide "straight".
+   - **Gate:** a wheel or gyro measurement whose innovation exceeds `innovation_gate` standard deviations of its
+     predicted spread is rejected as an outlier.
+
+   All of these observe rates. They correct v, ω and b, never the pose: the pose is the integral of the rates.
+   (Through the scale state's correlation with the position, a rate innovation would otherwise move the position:
+   by metres for an outlier, and by 10–15 % of the distance at grid steps, see #47.)
 4. **Covariance.** Position and heading are never measured, so their covariance only grows, and only while the robot
    moves. It grows through three paths:
    - the uncertainty of v and ω
@@ -105,6 +113,8 @@ fit the simulated sensors (`ProprioceptionPublisher`, `ImuPublisher`). None diff
 | `standstill_speed` | 0.02 | m/s |
 | `max_encoder_mismatch` | 3.0 | rad/s, encoder speed further than this from the reported velocity is a jump |
 | `imu_timeout` | 0.2 | s (stamps), IMU absent after this |
+| `innovation_gate` | 5.0 | σ, wheel and gyro measurements beyond this are rejected as outliers |
+| `max_steering_mismatch` | 0.2 | 1/m, the two front wheels' curvatures must agree this closely, or the steering isn't used |
 | `odom_frame`, `base_frame` | `odom`, `base_link` | |
 | `publish_tf` | true | also publish `odom → base_link` on `/tf` |
 | `heartbeat_period` | 0.25 | s |
@@ -115,7 +125,8 @@ fit the simulated sensors (`ProprioceptionPublisher`, `ImuPublisher`). None diff
   sample and "no /joint_states for N s" when the simulation is paused. No input is not a fault, since CI starts the
   stack without the simulation.
 - **WARN** while the IMU is absent ("no /imu: wheels only").
-- **WARN** for 2 s after a dropped sample (missing joints, a repeated stamp) or a clock reset, with the reason.
+- **WARN** for 2 s after a dropped sample (missing joints, a repeated stamp), a rejected outlier, front steering
+  angles that disagree, or a clock reset, with the reason.
 
 ## Tests
 
@@ -133,6 +144,12 @@ Unity.
 | Position covariance grows while driving forward, flat at standstill | | passes |
 | True error within 3σ (x, y and yaw), 10 seeds | ≥ 99 % | 99.96 % |
 | Same output for any callback order of the two topics | identical | passes |
+| Grid steps with instant stops (20 steps, sim noise, 5 seeds), #47 | < 2 %, < 3° | passes (11 % before the fix) |
+| Stalled left steering servo while reversing in a turn, #47 | no jump, < 3 % | passes, reported (jumps before the fix) |
+
+`src/replay.rs` replays a recording of the simulation's inputs through the filter (an ignored test,
+`ODOM_REPLAY=<file> cargo test --release replay -- --ignored --nocapture`); it reports position jumps and rejected
+outliers.
 
 ## In the simulation
 
@@ -152,7 +169,31 @@ Results in CitySim, with the default sensor noise, on the plaza at the map origi
 | Continuous, 1.0–1.2 m/s, with stops and a reverse leg | 64.7 m | 0.37 % | 2.7° / 7.4° | 100 % | 0.00 s |
 | Grid steps: 0.5 m at 0.6 m/s, then a halt (128 steps) | 62.1 m | 1.03 % | 0.5° / 1.8° | 100 % | ≤ 0.04 s |
 
+`scripts/slip_probe.py` drives fixed profiles through `/drive_cmd` (stack idle) and compares ground truth, the
+rear-wheel encoders and `/odom` per profile (#47). It publishes on `/drive_cmd`, so the sim's drive stand-in steps aside
+for good; restart the container afterwards. Results in CitySim (path length):
+
+| Profile | Truth | Wheels | `/odom` before #47 | `/odom` now |
+| --- | --- | --- | --- | --- |
+| 4 grid steps, instant stop | 2.26 m | 2.20 m | +2.3 % | −2.6 % |
+| 4 grid steps, ramped stop | 3.66 m | 3.64 m | +13.5 % | −0.7 % |
+| Instant stop from 1.0 m/s | 2.08 m | 2.00 m | +5.2 % | −3.5 % |
+| Instant start to 0.6 m/s | 1.77 m | 1.76 m | +18.1 % | −0.9 % |
+| Reverse, instant start and stop | 1.24 m | 1.23 m | −11.2 % | −0.1 % |
+| Three-point turn | 3.40 m | 3.68 m | +192 % | +8.5 % |
+
+`/odom` now equals the wheels; what's left is the wheels' own error (see Limitations).
+
+Navigation with the stack after the fix (CitySim, `odom_eval.py`): goals at (10, 0) and (−10, 0), 68 grid steps with
+instant stops and the planner's turnaround, 34.4 m: drift 1.56 %, yaw error 2.7°, 100 % within 3σ (the same kind of
+drive gave 18–62 % before).
+
 ## Limitations
+
+- **The wheels' own errors in the simulation (#47).** At an instant stop (the step controller stops without a ramp)
+  the robot slides 2–4 % beyond the wheels. And the left steering servo stalls at its left lock while the robot
+  reverses in a right turn; the scrubbing wheels then over-read by about 8 % on a three-point turn. Odometry can't see
+  either. Both are sim physics, tracked in leonst2/delivery_bot_sim#80.
 
 - **Slip in turns isn't corrected.** In tight turns the speed reads about 3 % low. The covariance accounts for it,
   but the estimate doesn't.

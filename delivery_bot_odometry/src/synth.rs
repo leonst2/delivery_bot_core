@@ -51,6 +51,12 @@ pub struct Leg {
     pub duration: f64,
     pub speed: f64,
     pub curvature: f64,
+    /// m/s², acceleration limit of this leg (default `ACCEL_LIMIT`); large for an instant stop like the step
+    /// controller's.
+    pub accel: f64,
+    /// rad, the left steering joint reads this angle whatever the curvature (a stalled servo, as seen in the
+    /// simulation while reversing); the robot still drives the leg's curvature.
+    pub stuck_left_steering: Option<f64>,
 }
 
 impl Leg {
@@ -59,6 +65,19 @@ impl Leg {
             duration,
             speed,
             curvature,
+            accel: ACCEL_LIMIT,
+            stuck_left_steering: None,
+        }
+    }
+
+    pub fn with_accel(self, accel: f64) -> Self {
+        Self { accel, ..self }
+    }
+
+    pub fn with_stuck_left_steering(self, angle: f64) -> Self {
+        Self {
+            stuck_left_steering: Some(angle),
+            ..self
         }
     }
 }
@@ -129,7 +148,7 @@ pub fn drive(legs: &[Leg], noise: Option<Noise>, params: &Params) -> Vec<Step> {
             let mut rates = [0.0; 4];
             let yaw_before = truth.yaw;
             for _ in 0..SUBSTEPS {
-                let dv = (leg.speed - truth.speed).clamp(-ACCEL_LIMIT * h, ACCEL_LIMIT * h);
+                let dv = (leg.speed - truth.speed).clamp(-leg.accel * h, leg.accel * h);
                 let v0 = truth.speed;
                 truth.speed += dv;
                 let v = 0.5 * (v0 + truth.speed);
@@ -162,6 +181,9 @@ pub fn drive(legs: &[Leg], noise: Option<Noise>, params: &Params) -> Vec<Step> {
             k += 1;
             let stamp = START + k * (DT * 1e9) as i64;
             let (mut steer_l, mut steer_r) = steering_angles(leg.curvature, l, params.track);
+            if let Some(angle) = leg.stuck_left_steering {
+                steer_l = angle;
+            }
             let mut positions = angles;
             let mut velocities = rates;
             // Like the simulation's IMU: the mean yaw rate over the interval that just ended.

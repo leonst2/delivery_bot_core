@@ -49,6 +49,12 @@ pub struct Params {
     /// rad/s, an encoder speed (position difference) further than this from the reported wheel velocity is a jump
     /// (reset, teleport): the reported velocity is used instead.
     pub max_encoder_mismatch: f64,
+    /// σ, a wheel or gyro measurement whose innovation exceeds this many standard deviations of its predicted spread
+    /// is rejected as an outlier (it doesn't fit the motion model, e.g. a stalled steering servo).
+    pub innovation_gate: f64,
+    /// 1/m, the two front wheels' steering angles must imply curvatures this close to each other; otherwise the
+    /// steering doesn't follow Ackermann (a stalled servo) and isn't used.
+    pub max_steering_mismatch: f64,
     /// s (stamps), the IMU counts as absent when its newest sample is this much older than the newest joint state.
     /// Then the filter runs on the wheels alone.
     pub imu_timeout: f64,
@@ -75,6 +81,8 @@ impl Default for Params {
             yaw_noise: 0.01,
             standstill_speed: 0.02,
             max_encoder_mismatch: 3.0,
+            innovation_gate: 5.0,
+            max_steering_mismatch: 0.2,
             imu_timeout: 0.2,
         }
     }
@@ -95,6 +103,8 @@ impl Params {
             ("standstill_speed", self.standstill_speed),
             ("max_encoder_mismatch", self.max_encoder_mismatch),
             ("imu_timeout", self.imu_timeout),
+            ("innovation_gate", self.innovation_gate),
+            ("max_steering_mismatch", self.max_steering_mismatch),
         ];
         for (name, value) in positive {
             if !(value.is_finite() && value > 0.0) {
