@@ -31,38 +31,58 @@ std::vector<dbg::Path> test_paths()
   };
 }
 
-// Brute force: the minimum distance over a dense sampling of the window plus every segment boundary in it (at a
-// cusp the distance has a kink, so plain sampling would only be first-order accurate there), refined by sampling
-// densely again around the best coarse sample.
+// Brute force: the minimum distance over a sampling of the window plus every segment boundary in it (at a cusp the
+// distance has a kink, so plain sampling would only be first-order accurate there), refined around every sampled
+// local minimum that could still hold the overall minimum. The distance changes by at most |ds| along s, so a basin
+// whose best sample lies more than one spacing above the best sample can't beat it. Each refinement samples
+// ±spacing around its centre and shrinks the spacing tenfold, five times. This keeps the reference at a few
+// thousand pose evaluations per query, so the unoptimised CI build stays well inside the CTest timeout.
 double brute_force_distance(const dbg::Path & path, const Eigen::Vector2d & point, double lo, double hi)
 {
   const auto distance_at = [&](double s) {
     const dbg::Pose2 p = path.pose_at(s);
     return std::hypot(point.x() - p.x, point.y() - p.y);
   };
-  constexpr int kSteps = 20000;
+  constexpr int kSteps = 2000;
   const double h = (hi - lo) / kSteps;
+
+  std::vector<double> samples(kSteps + 1);
   double best = std::numeric_limits<double>::infinity();
-  double best_s = lo;
-  const auto consider = [&](double s) {
-    const double d = distance_at(s);
-    if (d < best) {
-      best = d;
-      best_s = s;
-    }
-  };
   for (int i = 0; i <= kSteps; ++i) {
-    consider(lo + h * static_cast<double>(i));
+    samples[i] = distance_at(lo + h * static_cast<double>(i));
+    best = std::min(best, samples[i]);
   }
   for (std::size_t i = 0; i <= path.segments().size(); ++i) {
     const double s = path.segment_start_s(i);
     if (s >= lo && s <= hi) {
-      consider(s);
+      best = std::min(best, distance_at(s));
     }
   }
-  const double centre = best_s;
-  for (int i = -1000; i <= 1000; ++i) {
-    consider(std::clamp(centre + h * static_cast<double>(i) / 1000.0, lo, hi));
+
+  const double bound = best + h;
+  for (int i = 0; i <= kSteps; ++i) {
+    // Strict on the left, so a plateau (or an empty window) is refined once, at its first sample.
+    const bool local_min = (i == 0 || samples[i] < samples[i - 1]) && (i == kSteps || samples[i] <= samples[i + 1]);
+    if (!local_min || samples[i] > bound) {
+      continue;
+    }
+    double centre = lo + h * static_cast<double>(i);
+    double step = h;
+    for (int level = 0; level < 5; ++level) {
+      double level_best = std::numeric_limits<double>::infinity();
+      double level_s = centre;
+      for (int k = -10; k <= 10; ++k) {
+        const double s = std::clamp(centre + step * static_cast<double>(k) / 10.0, lo, hi);
+        const double d = distance_at(s);
+        if (d < level_best) {
+          level_best = d;
+          level_s = s;
+        }
+      }
+      best = std::min(best, level_best);
+      centre = level_s;
+      step /= 10.0;
+    }
   }
   return best;
 }
@@ -90,7 +110,7 @@ TEST(Arc, ClosestPointMatchesBruteForce)
       EXPECT_NEAR(c.distance, std::hypot(p.x() - c.pose.x, p.y() - c.pose.y), kTol);
       const double brute = brute_force_distance(path, p, 0.0, path.length());
       EXPECT_LE(c.distance, brute + kTol);
-      EXPECT_GE(c.distance, brute - 1e-6);  // sampling spacing ~2.5e-4 m bounds the brute-force error
+      EXPECT_GE(c.distance, brute - 1e-6);  // the refined spacing (< 1e-7 m) bounds the brute-force error
     }
   }
 }
