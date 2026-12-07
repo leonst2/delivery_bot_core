@@ -102,7 +102,7 @@ def test_grid_step_text_colour_and_goal():
     ids = by_id(markers.grid_step(msg))
     text = ids[0]
     assert text.header.frame_id == 'base_link'
-    assert text.text == 'FAILED  step 4  replans 2  yields 1\nno path'
+    assert text.text == 'FAILED | step 4 | replans 2 | yields 1\nno path'
     assert (text.color.r, text.color.g) == pytest.approx((1.0, 0.2))
     assert ids[1].header.frame_id == 'map'
     assert ids[1].pose.position.x == 5.0

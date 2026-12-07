@@ -156,10 +156,10 @@ def grid_step(msg, base_frame='base_link'):
     """GridStepState -> status text above the robot and the goal arrow."""
     rgba = STATE_COLOURS.get(int(msg.state), UNKNOWN_STATE_COLOUR)
     text_header = latest(msg.header, base_frame)
-    text = _marker(text_header, 'grid_step', 0, Marker.TEXT_VIEW_FACING, rgba, (0.0, 0.0, 0.22))
+    text = _marker(text_header, 'grid_step', 0, Marker.TEXT_VIEW_FACING, rgba, (0.0, 0.0, 0.16))
     text.pose.position = point(0.25, 0.0, TEXT_HEIGHT)
     name = msg.state_name or f'state {msg.state}'
-    text.text = f'{name}  step {msg.step_index}  replans {msg.replans}  yields {msg.yields}'
+    text.text = f'{name} | step {msg.step_index} | replans {msg.replans} | yields {msg.yields}'
     if msg.detail:
         text.text += f'\n{msg.detail}'
     markers = [text]
@@ -208,7 +208,7 @@ def drive_command(msg, wheelbase, base_frame='base_link'):
     arc.points = [point(x, y, 0.04) for x, y in drive_arc(msg.steering_angle, wheelbase, reverse=reverse)]
     text = _marker(header, 'drive_cmd', 1, Marker.TEXT_VIEW_FACING, rgba, (0.0, 0.0, 0.15))
     text.pose.position = point(0.25, 0.0, TEXT_HEIGHT - 0.25)
-    text.text = f'{msg.speed:+.2f} m/s  {math.degrees(msg.steering_angle):+.1f} deg'
+    text.text = f'{msg.speed:+.2f} m/s | {math.degrees(msg.steering_angle):+.1f} deg'
     return _array(header, [arc, text])
 
 
