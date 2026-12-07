@@ -24,10 +24,7 @@ constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
 // The URDF mounting point of the lidar.
 const dbs::SensorPose kPose{0.455, 0.0, 0.5146, 0.0};
 
-dbs::ScanGeometry full_circle(int beams = 360)
-{
-  return {-kPi, 2.0 * kPi / beams, 0.05, 12.0};
-}
+dbs::ScanGeometry full_circle(int beams = 360) { return {-kPi, 2.0 * kPi / beams, 0.05, 12.0}; }
 
 // Every filter off, so a test enables exactly the stage it checks.
 dbs::ScanFilterParams all_off()
@@ -41,8 +38,9 @@ dbs::ScanFilterParams all_off()
   return p;
 }
 
-std::vector<std::uint8_t> run(const dbs::ScanFilterParams & params, const std::vector<float> & ranges,
-  const dbs::SensorPose & pose = kPose, int beams = 360)
+std::vector<std::uint8_t> run(
+  const dbs::ScanFilterParams & params, const std::vector<float> & ranges, const dbs::SensorPose & pose = kPose,
+  int beams = 360)
 {
   dbs::ScanFilter filter(params);
   std::vector<std::uint8_t> keep;
@@ -56,7 +54,7 @@ int kept(const std::vector<std::uint8_t> & keep)
 }
 
 // Beam i points at angle -180 + i degrees (lidar frame).
-std::size_t beam_at_deg(int degrees) { return static_cast<std::size_t>(degrees + 180); }
+std::size_t beam_at_deg(int degrees) { return static_cast<std::size_t>(static_cast<std::int64_t>(degrees) + 180); }
 
 // A 10 x 10 m room around the lidar (x -4 ... 6, y -5 ... 5 in the lidar frame), ranges of the exact walls.
 std::vector<float> room(int beams = 360)
@@ -66,8 +64,10 @@ std::vector<float> room(int beams = 360)
   for (int i = 0; i < beams; ++i) {
     const double c = std::cos(g.angle_min + i * g.angle_increment);
     const double s = std::sin(g.angle_min + i * g.angle_increment);
-    const double tx = std::fabs(c) < 1e-9 ? 1e9 : (c > 0.0 ? 6.0 / c : -4.0 / c);
-    const double ty = std::fabs(s) < 1e-9 ? 1e9 : (s > 0.0 ? 5.0 / s : -5.0 / s);
+    const double wall_x = c > 0.0 ? 6.0 : -4.0;
+    const double wall_y = s > 0.0 ? 5.0 : -5.0;
+    const double tx = std::fabs(c) < 1e-9 ? 1e9 : wall_x / c;
+    const double ty = std::fabs(s) < 1e-9 ? 1e9 : wall_y / s;
     ranges[static_cast<std::size_t>(i)] = static_cast<float>(std::min(tx, ty));
   }
   return ranges;
@@ -99,15 +99,9 @@ TEST(Validity, NanInfiniteAndOutOfRangeNeverKept)
   }
 }
 
-TEST(Validity, KeepsEveryValidBeamWhenAllStagesAreOff)
-{
-  EXPECT_EQ(kept(run(all_off(), uniform(5.0F))), 360);
-}
+TEST(Validity, KeepsEveryValidBeamWhenAllStagesAreOff) { EXPECT_EQ(kept(run(all_off(), uniform(5.0F))), 360); }
 
-TEST(Validity, EmptyScan)
-{
-  EXPECT_TRUE(run(all_off(), {}).empty());
-}
+TEST(Validity, EmptyScan) { EXPECT_TRUE(run(all_off(), {}).empty()); }
 
 TEST(Range, ExtraLimitsApplyOnlyWhenEnabled)
 {
@@ -183,11 +177,11 @@ TEST(Footprint, RemovesHitsOnTheRobotBody)
   p.footprint_padding = 0.0;
   // The lidar sits at x = 0.455: straight ahead the box ends 0.12 m away, straight back 0.54 m, to the side 0.27 m.
   std::vector<float> ranges = uniform(5.0F);
-  ranges[beam_at_deg(0)] = 0.10F;     // inside, on the front part
-  ranges[beam_at_deg(180 - 1)] = 0.5F;   // inside, towards the rear axle
-  ranges[beam_at_deg(90)] = 0.25F;    // inside, left side
-  ranges[beam_at_deg(-90)] = 0.30F;   // outside, right side (y = -0.30 < -0.27)
-  ranges[beam_at_deg(10)] = 0.30F;    // outside in front (x = 0.455 + 0.295 > 0.575)
+  ranges[beam_at_deg(0)] = 0.10F;       // inside, on the front part
+  ranges[beam_at_deg(180 - 1)] = 0.5F;  // inside, towards the rear axle
+  ranges[beam_at_deg(90)] = 0.25F;      // inside, left side
+  ranges[beam_at_deg(-90)] = 0.30F;     // outside, right side (y = -0.30 < -0.27)
+  ranges[beam_at_deg(10)] = 0.30F;      // outside in front (x = 0.455 + 0.295 > 0.575)
   const auto keep = run(p, ranges);
   EXPECT_EQ(keep[beam_at_deg(0)], 0);
   EXPECT_EQ(keep[beam_at_deg(179)], 0);
@@ -222,7 +216,7 @@ TEST(Footprint, UsesTheSensorPose)
 
 TEST(Footprint, DisabledKeepsEverything)
 {
-  std::vector<float> ranges = uniform(0.2F);
+  const std::vector<float> ranges = uniform(0.2F);
   EXPECT_EQ(kept(run(all_off(), ranges)), 360);
 }
 
@@ -341,7 +335,7 @@ TEST(Points, AreInBaseLinkWithIntensity)
 }
 
 // Acceptance: >= 99 % of the spurious returns removed, < 1 % of the valid returns lost, nothing invalid left.
-TEST(Acceptance, SyntheticNoiseIsRemovedAndValidReturnsSurvive)
+TEST(Acceptance, SyntheticNoiseIsRemovedAndValidReturnsSurvive)  // NOLINT(readability-function-cognitive-complexity)
 {
   std::mt19937 rng(42);
   std::normal_distribution<float> sensor_noise(0.0F, 0.01F);
@@ -399,12 +393,9 @@ TEST(Acceptance, SyntheticNoiseIsRemovedAndValidReturnsSurvive)
   EXPECT_LT(valid_lost, valid / 100);
 }
 
-TEST(Acceptance, CleanRoomLosesNothing)
-{
-  EXPECT_EQ(kept(run(dbs::ScanFilterParams{}, room())), 360);
-}
+TEST(Acceptance, CleanRoomLosesNothing) { EXPECT_EQ(kept(run(dbs::ScanFilterParams{}, room())), 360); }
 
-TEST(Determinism, IdenticalInputGivesIdenticalOutput)
+TEST(Determinism, IdenticalInputGivesIdenticalOutput)  // NOLINT(readability-function-cognitive-complexity)
 {
   std::mt19937 rng(7);
   std::uniform_real_distribution<float> noise(-0.3F, 0.3F);

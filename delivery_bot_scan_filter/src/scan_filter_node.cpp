@@ -56,14 +56,15 @@ public:
     points_publisher_ = create_publisher<PointCloud2>("/perception/points", 10);
     heartbeat_publisher_ = create_publisher<Heartbeat>("/heartbeat", 10);
     scan_subscription_ = create_subscription<LaserScan>(
-      "/scan", rclcpp::SensorDataQoS(), [this](LaserScan::ConstSharedPtr scan) { on_scan(*scan); });
+      "/scan", rclcpp::SensorDataQoS(), [this](const LaserScan & scan) { on_scan(scan); });
     last_scan_ = std::chrono::steady_clock::now();
     // A wall timer runs on the steady clock. With use_sim_time, ROS timers stop without /clock.
     timer_ = create_wall_timer(std::chrono::duration<double>(period), [this] { publish_heartbeat(); });
   }
 
 private:
-  ScanFilterParams read_filter_params()
+  // ROS logging macros expand into branches counted by clang-tidy.
+  ScanFilterParams read_filter_params()  // NOLINT(readability-function-cognitive-complexity)
   {
     ScanFilterParams p;
     p.range_enabled = declare_parameter("range.enabled", p.range_enabled);
@@ -102,7 +103,7 @@ private:
     return p;
   }
 
-  void on_tf(const tf2_msgs::msg::TFMessage & message)
+  void on_tf(const tf2_msgs::msg::TFMessage & message)  // NOLINT(readability-function-cognitive-complexity)
   {
     for (const auto & transform : message.transforms) {
       if (transform.header.frame_id != base_frame_ || transform.child_frame_id != "lidar_link") {
@@ -118,26 +119,27 @@ private:
     }
   }
 
-  void on_scan(const LaserScan & scan)
+  void on_scan(const LaserScan & scan)  // NOLINT(readability-function-cognitive-complexity)
   {
     received_ = true;
-    if (!std::isfinite(scan.angle_min) || !std::isfinite(scan.angle_increment) ||
-      !(scan.angle_increment > 0.0F) || scan.ranges.empty())
-    {
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Ignoring a scan with invalid angular geometry or no beams");
+    if (
+      !std::isfinite(scan.angle_min) || !std::isfinite(scan.angle_increment) || !(scan.angle_increment > 0.0F) ||
+      scan.ranges.empty()) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 5000, "Ignoring a scan with invalid angular geometry or no beams");
       return;
     }
     if (scan.header.frame_id != "lidar_link") {
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Ignoring scan in unexpected frame '%s'",
-        scan.header.frame_id.c_str());
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 5000, "Ignoring scan in unexpected frame '%s'", scan.header.frame_id.c_str());
       return;
     }
     last_scan_ = std::chrono::steady_clock::now();
 
     const ScanGeometry geometry{scan.angle_min, scan.angle_increment, scan.range_min, scan.range_max};
     if (!tf_found_) {
-      RCLCPP_WARN_ONCE(get_logger(), "No TF %s -> lidar_link yet, using the lidar_fallback_* parameters",
-        base_frame_.c_str());
+      RCLCPP_WARN_ONCE(
+        get_logger(), "No TF %s -> lidar_link yet, using the lidar_fallback_* parameters", base_frame_.c_str());
     }
     const SensorPose pose = tf_found_ ? pose_ : fallback_pose_;
     filter_.apply(geometry, pose, scan.ranges, keep_);

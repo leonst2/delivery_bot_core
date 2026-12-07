@@ -98,11 +98,13 @@ public:
   /// Sets keep[i] = 1 for the beams that pass every enabled stage. Never keeps NaN, infinite or out-of-range beams.
   /// Deterministic: the result only depends on the arguments. Reuses internal buffers, so it doesn't allocate once
   /// they have grown to the scan size.
-  void apply(const ScanGeometry & geometry, const SensorPose & pose, const std::vector<float> & ranges,
+  void apply(
+    const ScanGeometry & geometry, const SensorPose & pose, const std::vector<float> & ranges,
     std::vector<std::uint8_t> & keep);
 
   /// The kept beams as points in base_link. `intensities` may be empty (intensity 0) or as long as `ranges`.
-  static void to_points(const ScanGeometry & geometry, const SensorPose & pose, const std::vector<float> & ranges,
+  static void to_points(
+    const ScanGeometry & geometry, const SensorPose & pose, const std::vector<float> & ranges,
     const std::vector<float> & intensities, const std::vector<std::uint8_t> & keep, std::vector<Point> & points);
 
 private:

@@ -109,7 +109,7 @@ class Checker(Node):
             return
         s['scans'] += 1
         finite = 0
-        for value, kind in zip(message.ranges, kinds):
+        for value, kind in zip(message.ranges, kinds, strict=True):
             kept = math.isfinite(value)
             if kept and not RANGE_MIN <= value <= RANGE_MAX:
                 s['bad_points'] += 1
