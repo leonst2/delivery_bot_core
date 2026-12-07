@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             'map_server = delivery_bot_map_server.map_server:main',
+            'dbot-map = delivery_bot_map_server.cli:main',
         ],
     },
 )
