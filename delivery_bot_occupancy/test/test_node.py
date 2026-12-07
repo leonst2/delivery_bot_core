@@ -25,7 +25,9 @@ def spin_until(node, predicate, timeout=8):
     raise AssertionError('timed out waiting for occupancy node')
 
 
-def test_full_mapping_and_save(tmp_path):
+def test_full_mapping_and_save(tmp_path, monkeypatch):
+    monkeypatch.setenv('ROS_DOMAIN_ID', '86')
+    monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
     save_path = tmp_path / 'result'
     args = [os.environ['OCCUPANCY_EXECUTABLE'], '--ros-args', '-p', 'mapping:=full',
             '-p', 'resolution:=1.0', '-p', 'local_width:=20', '-p', 'local_height:=20',
