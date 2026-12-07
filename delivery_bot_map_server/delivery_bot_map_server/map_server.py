@@ -1,13 +1,17 @@
 """Publish a static map and replace it atomically when /load_map succeeds."""
 
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 import math
 
 from nav_msgs.msg import OccupancyGrid
 import rclpy
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.task import Future
 
 from delivery_bot_bringup.heartbeat import HeartbeatPublisher
 from delivery_bot_interfaces.msg import Heartbeat
@@ -20,23 +24,35 @@ class MapServer(Node):
         super().__init__('map_server')
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self._publisher = self.create_publisher(OccupancyGrid, '/map', qos)
-        self._service = self.create_service(LoadMap, '/load_map', self._load)
+        self._load_group = MutuallyExclusiveCallbackGroup()
+        self._worker = ThreadPoolExecutor(max_workers=1)
+        self._service = self.create_service(LoadMap, '/load_map', self._load, callback_group=self._load_group)
         self._heartbeat = HeartbeatPublisher(self)
         self._current = None
         path = self.declare_parameter('map_path', '').value
         if path:
-            try:
-                self._replace(path)
-            except (OSError, ValueError) as exc:
-                self._heartbeat.set_status(Heartbeat.ERROR, str(exc))
-                self.get_logger().error(f'Could not load map {path}: {exc}')
+            self._heartbeat.set_status(Heartbeat.WARN, f'loading {path}')
+            self._startup_timer = self.create_timer(
+                0.001, self._load_startup, callback_group=self._load_group,
+                clock=Clock(clock_type=ClockType.STEADY_TIME))
         else:
             self._heartbeat.set_status(Heartbeat.WARN, 'no map loaded')
 
-    def _replace(self, path):
+    async def _load_startup(self):
+        self._startup_timer.cancel()
+        path = self.get_parameter('map_path').value
+        try:
+            await self._replace(path)
+        except (OSError, ValueError) as exc:
+            self._heartbeat.set_status(Heartbeat.ERROR, str(exc))
+            self.get_logger().error(f'Could not load map {path}: {exc}')
+
+    async def _replace(self, path):
         if not path or not path.strip():
             raise ValueError('map_path must not be empty')
-        grid = load_map(path)
+        ready = Future()
+        self._worker.submit(load_map, path).add_done_callback(ready.set_result)
+        grid = (await ready).result()
         message = OccupancyGrid()
         message.header.frame_id = 'map'
         message.header.stamp = self.get_clock().now().to_msg()
@@ -55,9 +71,9 @@ class MapServer(Node):
         self._heartbeat.set_status(Heartbeat.OK, f'loaded {path}')
         self.get_logger().info(f'Loaded map {path}: {message.info.width} x {message.info.height}')
 
-    def _load(self, request, response):
+    async def _load(self, request, response):
         try:
-            self._replace(request.map_path)
+            await self._replace(request.map_path)
         except (OSError, ValueError) as exc:
             response.success = False
             response.message = f'Could not load map: {exc}'
@@ -66,6 +82,10 @@ class MapServer(Node):
         response.success = True
         response.message = f'Loaded {request.map_path}'
         return response
+
+    def destroy_node(self):
+        self._worker.shutdown(wait=True)
+        return super().destroy_node()
 
 
 def main(args=None):

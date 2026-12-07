@@ -1,5 +1,6 @@
 import math
 import os
+import threading
 import time
 
 from nav_msgs.msg import OccupancyGrid
@@ -13,6 +14,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from delivery_bot_interfaces.msg import Heartbeat
 from delivery_bot_interfaces.srv import LoadMap
 from delivery_bot_map_server.map_data import MapData, save_map
+import delivery_bot_map_server.map_server as map_server
 from delivery_bot_map_server.map_server import MapServer
 
 
@@ -28,7 +30,7 @@ def ros():
     yield server, client, executor
     executor.remove_node(client)
     executor.remove_node(server)
-    executor.shutdown()
+    executor.shutdown(timeout_sec=1)
     client.destroy_node()
     server.destroy_node()
     rclpy.shutdown()
@@ -78,3 +80,99 @@ def test_service_swap_failure_preserves_map_and_latched_publication(ros, tmp_pat
     assert list(received[-1].data) == [100, 0, -1]
     assert subscription is not None
     assert heartbeat_sub is not None
+
+
+def test_slow_load_keeps_heartbeats_and_serializes_requests(ros, tmp_path, monkeypatch):
+    server, node, executor = ros
+    paths = [tmp_path / f'{index}.yaml' for index in range(3)]
+    for index, path in enumerate(paths):
+        save_map(MapData(np.array([[100 if index == 1 else 0]], dtype=np.int8), 0.1, (index, 0, 0)), path)
+    client = node.create_client(LoadMap, '/load_map')
+    heartbeats = []
+    subscription = node.create_subscription(
+        Heartbeat, '/heartbeat', lambda msg: heartbeats.append(time.monotonic()), 10)
+    spin_until(executor, client.service_is_ready)
+
+    def request(path):
+        req = LoadMap.Request()
+        req.map_path = str(path)
+        return client.call_async(req)
+
+    first = request(paths[0])
+    spin_until(executor, first.done)
+    assert first.result().success
+    original = server._current
+    started = threading.Event()
+    release = threading.Event()
+    real_load = map_server.load_map
+
+    def slow_load(path):
+        if path == str(paths[1]):
+            started.set()
+            assert release.wait(5)
+        return real_load(path)
+
+    monkeypatch.setattr(map_server, 'load_map', slow_load)
+    try:
+        second = request(paths[1])
+        spin_until(executor, started.is_set)
+        third = request(paths[2])
+        start = time.monotonic()
+        heartbeats.clear()
+        spin_until(executor, lambda: time.monotonic() - start > 1.2)
+        assert len(heartbeats) >= 3
+        assert max(b - a for a, b in zip([start, *heartbeats], [*heartbeats, time.monotonic()], strict=True)) < 1.0
+        assert server._current is original
+        assert not second.done()
+        assert not third.done()
+    finally:
+        release.set()
+    spin_until(executor, second.done)
+    spin_until(executor, third.done)
+    assert second.result().success
+    assert third.result().success
+    assert server._current.info.origin.position.x == 2.0
+    assert subscription is not None
+
+
+def test_slow_startup_load_keeps_heartbeats(tmp_path, monkeypatch):
+    path = tmp_path / 'map.yaml'
+    save_map(MapData(np.array([[0]], dtype=np.int8), 0.1, (0, 0, 0)), path)
+    started = threading.Event()
+    release = threading.Event()
+    real_load = map_server.load_map
+
+    def slow_load(map_path):
+        started.set()
+        assert release.wait(5)
+        return real_load(map_path)
+
+    monkeypatch.setattr(map_server, 'load_map', slow_load)
+    os.environ['ROS_DOMAIN_ID'] = '136'
+    rclpy.init(args=['--ros-args', '-p', f'map_path:={path}'])
+    server = MapServer()
+    node = Node('startup_map_test_client')
+    executor = SingleThreadedExecutor()
+    executor.add_node(server)
+    executor.add_node(node)
+    heartbeats = []
+    subscription = node.create_subscription(Heartbeat, '/heartbeat', heartbeats.append, 10)
+    try:
+        spin_until(executor, started.is_set)
+        start = time.monotonic()
+        spin_until(executor, lambda: time.monotonic() - start > 1.2)
+        assert len(heartbeats) >= 3
+        assert all(message.status == Heartbeat.WARN for message in heartbeats)
+        assert server._current is None
+        release.set()
+        spin_until(executor, lambda: server._current is not None)
+        spin_until(executor, lambda: heartbeats[-1].status == Heartbeat.OK)
+        assert subscription is not None
+    finally:
+        release.set()
+        executor.remove_node(node)
+        executor.remove_node(server)
+        executor.shutdown(timeout_sec=0)
+        node.destroy_node()
+        server.destroy_node()
+        rclpy.shutdown()
