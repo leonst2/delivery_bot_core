@@ -176,12 +176,6 @@ impl State {
                 ),
             );
         }
-        if loc.laser_from_parameter {
-            return (
-                Heartbeat::WARN,
-                "scanner pose from the laser_* parameters: no TF base_link -> scan frame".into(),
-            );
-        }
         match &loc.last_report {
             Some(r) if !r.measured => (
                 Heartbeat::OK,
@@ -307,12 +301,6 @@ fn main() -> Result<()> {
             let xy = float("initial_std_xy", 0.25)?;
             [xy, xy, float("initial_std_yaw", 0.1)?]
         },
-        // The URDF's lidar_link_joint, until description_publisher (core#5) publishes /tf_static.
-        laser_fallback: Pose2::new(
-            float("laser_x", 0.455)?,
-            float("laser_y", 0.0)?,
-            float("laser_yaw", 0.0)?,
-        ),
     };
     let scan_topic = string("scan_topic", "/scan/filtered")?;
     let log_updates: bool = node

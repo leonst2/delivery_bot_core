@@ -27,7 +27,7 @@ of the two nodes starts.
 | --- | --- | --- | --- |
 | `/map` | `nav_msgs/OccupancyGrid` (latched) | in | mcl. A new map rebuilds the likelihood field (about 0.7 s for the 2000 × 2000 city map) and restarts the filter around its estimate. |
 | `scan_topic` (`/scan/filtered`) | `sensor_msgs/LaserScan` | in | mcl. Sensor-data QoS. |
-| `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | in | `odom → base_link` from odometry (#7); base_link → the scan's frame (falls back to the `laser_*` parameters while `/tf_static` lacks it, #5). |
+| `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | in | `odom → base_link` from odometry (#7); base_link → the scan's frame from `/tf_static` (description_publisher, #5); without it a scan is skipped and reported. |
 | `/initialpose` | `geometry_msgs/PoseWithCovarianceStamped` (`map`) | in | mcl. Restarts the filter around the pose, with the standard deviations from the covariance (at least 0.05 m / 0.02 rad). |
 | `/grid_step/state` | `delivery_bot_interfaces/GridStepState` (latched) | in | mcl. Entering HALT requests one update with the next scan. |
 | `/ground_truth/odom` | `nav_msgs/Odometry` | in | ground_truth only. Simulation, evaluation only. |
@@ -108,7 +108,6 @@ robot yet.
 | `seed` | 0 | random numbers |
 | `initial_x`, `initial_y`, `initial_yaw` | 0, 0, 0 | start pose before any `/initialpose` (m, rad) |
 | `initial_std_xy`, `initial_std_yaw` | 0.25, 0.1 | spread around it (m, rad) |
-| `laser_x`, `laser_y`, `laser_yaw` | 0.455, 0, 0 | scanner pose in base_link without TF (the URDF's `lidar_link_joint`) |
 | `scan_topic` | `/scan/filtered` | |
 | `map_frame`, `odom_frame`, `base_frame` | `map`, `odom`, `base_link` | |
 | `heartbeat_period` | 0.25 | s |
@@ -118,8 +117,8 @@ robot yet.
 - **OK** while waiting for the map, scans or odometry (CI starts the stack without the simulation), and while
   tracking, with the update count, the fit and the particle count. Also OK when the last scan had too few beams
   ("odometry only").
-- **WARN** while relocalizing, for 2 s after an update slower than 20 ms, while the scanner pose comes from the
-  `laser_*` parameters, and for 2 s after a problem (dropped scan, clock reset, a rejected `/initialpose`).
+- **WARN** while relocalizing, for 2 s after an update slower than 20 ms, and for 2 s after a problem (dropped scan,
+  a scan skipped for a missing base_link → scan frame transform, clock reset, a rejected `/initialpose`).
 - **ERROR** when scans arrive but no map has come 30 s after the first one.
 
 ## Tests

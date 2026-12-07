@@ -60,8 +60,6 @@ pub struct Settings {
     /// Where the filter starts before any /initialpose, and the standard deviations (x, y, yaw) around it.
     pub initial_pose: Pose2,
     pub initial_std: [f64; 3],
-    /// The scanner's pose in base_link when TF has no transform for the scan's frame.
-    pub laser_fallback: Pose2,
 }
 
 /// A LaserScan with owned ranges.
@@ -110,8 +108,6 @@ pub struct Localizer {
     pub updates: u64,
     pub last_report: Option<UpdateReport>,
     pub last_update_time: Duration,
-    /// The last update took the scanner pose from the `laser_fallback` parameter (no TF for the scan frame).
-    pub laser_from_parameter: bool,
     /// Clock resets seen.
     pub resets: u64,
     /// The latest problem, for the heartbeat (the node takes it).
@@ -144,7 +140,6 @@ impl Localizer {
             updates: 0,
             last_report: None,
             last_update_time: Duration::ZERO,
-            laser_from_parameter: false,
             resets: 0,
             problem: None,
             log: Vec::new(),
@@ -355,17 +350,15 @@ impl Localizer {
         if !relocalizing && !poor && !self.gate.due(&odom, scan.stamp) {
             return None;
         }
+        // The scanner's mount comes from /tf_static (description_publisher), never from a hard-coded offset.
         let laser = match self
             .tf
             .lookup(&self.settings.base_frame, &scan.frame, scan.stamp)
         {
-            Ok(pose) => {
-                self.laser_from_parameter = false;
-                pose
-            }
-            Err(_) => {
-                self.laser_from_parameter = true;
-                self.settings.laser_fallback
+            Ok(pose) => pose,
+            Err(err) => {
+                self.problem = Some(format!("scan skipped: {err}"));
+                return None;
             }
         };
         let points = scan_points(
@@ -444,8 +437,14 @@ mod tests {
             base_frame: "base_link".into(),
             initial_pose: Pose2::new(2.0, 2.0, 0.3),
             initial_std: [0.1, 0.1, 0.05],
-            laser_fallback: LASER,
         }
+    }
+
+    /// A localizer that has the URDF's lidar mount from /tf_static.
+    fn localizer(mode: Mode) -> Localizer {
+        let mut loc = Localizer::new(Params::default(), settings(mode));
+        loc.add_transform("base_link", "lidar_link", 0, LASER, true);
+        loc
     }
 
     fn scan_at(truth: &Pose2, stamp: i64) -> ScanSample {
@@ -476,7 +475,7 @@ mod tests {
 
     #[test]
     fn scans_wait_for_odometry() {
-        let mut loc = Localizer::new(Params::default(), settings(Mode::Mcl));
+        let mut loc = localizer(Mode::Mcl);
         let truth = Pose2::new(2.0, 2.0, 0.3);
         // No map and no odometry yet: nothing happens.
         assert!(loc.add_scan(scan_at(&truth, S)).is_empty());
@@ -503,24 +502,36 @@ mod tests {
         let out = loc.add_transform("odom", "base_link", S + 40 * MS, odom, false);
         assert_eq!(out.len(), 1);
         assert!(matches!(out[0], Output::MapToOdom { stamp, .. } if stamp == S + 40 * MS));
-        assert!(loc.laser_from_parameter);
         assert_eq!(loc.updates, 1);
     }
 
     #[test]
-    fn laser_pose_from_tf() {
+    fn scans_need_the_lidar_mount_from_tf() {
+        // No hard-coded scanner offset: without base_link -> lidar_link the scan is skipped and reported.
         let mut loc = Localizer::new(Params::default(), settings(Mode::Mcl));
         loc.set_map(&yard()).unwrap();
-        loc.add_transform("base_link", "lidar_link", 0, LASER, true);
+        let truth = Pose2::new(2.0, 2.0, 0.3);
         loc.add_transform("odom", "base_link", S, Pose2::default(), false);
-        let out = loc.add_scan(scan_at(&Pose2::new(2.0, 2.0, 0.3), S));
-        assert!(out.iter().any(|o| matches!(o, Output::Pose { .. })));
-        assert!(!loc.laser_from_parameter);
+        assert!(loc.add_scan(scan_at(&truth, S)).is_empty());
+        assert_eq!(loc.updates, 0);
+        let problem = loc.problem.take().expect("a problem");
+        assert!(problem.contains("scan skipped"), "{problem}");
+        // Once /tf_static has the mount, the next scan updates with it.
+        loc.add_transform("base_link", "lidar_link", 0, LASER, true);
+        loc.add_transform("odom", "base_link", 2 * S, Pose2::default(), false);
+        let out = loc.add_scan(scan_at(&truth, 2 * S));
+        let pose = out.iter().find_map(|o| match o {
+            Output::Pose { pose, .. } => Some(*pose),
+            _ => None,
+        });
+        let pose = pose.expect("an update");
+        assert!(pose.distance(&truth) < 0.15, "{pose:?}");
+        assert_eq!(loc.updates, 1);
     }
 
     #[test]
     fn gate_skips_scans_without_motion_until_halt() {
-        let mut loc = Localizer::new(Params::default(), settings(Mode::Mcl));
+        let mut loc = localizer(Mode::Mcl);
         loc.set_map(&yard()).unwrap();
         let truth = Pose2::new(2.0, 2.0, 0.3);
         let odom = Pose2::default();
@@ -541,7 +552,7 @@ mod tests {
 
     #[test]
     fn poor_fit_keeps_updating_at_standstill() {
-        let mut loc = Localizer::new(Params::default(), settings(Mode::Mcl));
+        let mut loc = localizer(Mode::Mcl);
         loc.set_map(&yard()).unwrap();
         loc.set_initial_pose(Pose2::new(15.0, 15.0, 2.0), [0.1, 0.1, 0.05]);
         let truth = Pose2::new(2.0, 2.0, 0.3);
@@ -555,7 +566,7 @@ mod tests {
 
     #[test]
     fn clock_reset_restarts_the_odometry_reference() {
-        let mut loc = Localizer::new(Params::default(), settings(Mode::Mcl));
+        let mut loc = localizer(Mode::Mcl);
         loc.set_map(&yard()).unwrap();
         let truth = Pose2::new(2.0, 2.0, 0.3);
         loc.add_transform(
@@ -577,7 +588,7 @@ mod tests {
 
     #[test]
     fn ground_truth_mode_composes_map_to_odom() {
-        let mut loc = Localizer::new(Params::default(), settings(Mode::GroundTruth));
+        let mut loc = localizer(Mode::GroundTruth);
         let gt = Pose2::new(5.0, 3.0, std::f64::consts::FRAC_PI_2);
         let odom = Pose2::new(2.0, 0.0, 0.0);
         // Ground truth first: it waits for odometry at its stamp.
