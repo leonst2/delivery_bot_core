@@ -1,6 +1,14 @@
 import pytest
 
-from delivery_bot_bringup.stack import NODES, OPTIONAL_STAGES, select_stages, STAGES
+from delivery_bot_bringup.stack import (
+    node_parameters,
+    NODES,
+    OPTIONAL_STAGES,
+    select_stages,
+    STAGES,
+    VIZ_NODE,
+    VIZ_PUBLISHERS,
+)
 
 
 def names(stages):
@@ -45,3 +53,18 @@ def test_every_node_has_its_own_package():
     for node in NODES:
         assert node.package.startswith('delivery_bot_')
         assert node.package != 'delivery_bot_bringup'
+
+
+def test_viz_node_is_optional_and_not_a_stage():
+    assert VIZ_NODE.name not in {node.name for node in NODES}
+    assert VIZ_NODE.package == 'delivery_bot_viz'
+
+
+def test_viz_turns_on_the_debug_markers_of_planner_and_step_controller():
+    shared = ['common.yaml']
+    by_name = {node.name: node for node in NODES}
+    assert set(VIZ_PUBLISHERS) <= set(by_name)
+    for name in VIZ_PUBLISHERS:
+        assert node_parameters(by_name[name], shared, viz=True) == ['common.yaml', {'viz': True}]
+        assert node_parameters(by_name[name], shared) == ['common.yaml']
+    assert node_parameters(by_name['odometry'], shared, viz=True) == ['common.yaml']

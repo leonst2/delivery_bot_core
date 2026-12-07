@@ -44,6 +44,18 @@ NODES = (
 )
 
 
+# viz:=true (delivery_bot_core#6): the viz node draws /viz/* markers; these nodes also publish their debug markers.
+VIZ_NODE = StackNode('viz', 'viz', 'delivery_bot_viz', 'viz')
+VIZ_PUBLISHERS = ('planner', 'step_controller')
+
+
+def node_parameters(node, params, viz=False):
+    """The parameters of `node`: the shared ones, plus viz: true for the debug marker publishers when viz is on."""
+    if viz and node.name in VIZ_PUBLISHERS:
+        return [*params, {'viz': True}]
+    return list(params)
+
+
 def select_stages(localization='mcl', disabled_stages=()):
     """Return [(stage, nodes)] in start order, without disabled stages and stages that have no node."""
     if localization not in LOCALIZATION_MODES:
