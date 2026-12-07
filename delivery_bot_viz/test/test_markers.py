@@ -203,3 +203,9 @@ def test_status_markers_use_the_latest_transform():
     event = CollisionEvent()
     event.header.stamp.sec = 10
     assert markers.collision(event).markers[1].header.stamp.sec == 0
+
+
+def test_markers_are_frame_locked():
+    # Otherwise RViz transforms them once on arrival: the latched footprint would stay where the robot was.
+    array = markers.footprint(Header(frame_id='base_link'), **markers.FOOTPRINT_DEFAULTS)
+    assert all(m.frame_locked for m in array.markers if m.action == Marker.ADD)

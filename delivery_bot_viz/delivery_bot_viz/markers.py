@@ -70,6 +70,9 @@ def _marker(header, ns, marker_id, marker_type, rgba, scale=(1.0, 1.0, 1.0)):
     marker.pose = Pose(orientation=Quaternion(w=1.0))
     marker.scale = Vector3(x=float(scale[0]), y=float(scale[1]), z=float(scale[2]))
     marker.color = colour(*rgba)
+    # RViz transforms a marker once, when it arrives, unless it is frame-locked. Locked, the latched footprint and
+    # status text follow base_link, and a marker that arrived before its transform existed is drawn once it does.
+    marker.frame_locked = True
     return marker
 
 
