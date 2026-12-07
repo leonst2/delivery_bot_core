@@ -53,6 +53,38 @@ TEST(HybridAStar, OpenFieldDrivesForward)
   EXPECT_LT(r.path.length(), 21.0);
 }
 
+TEST(HybridAStar, RecordingTheTreeDoesNotChangeTheSearch)
+{
+  // The search tree for the debug visualization (delivery_bot_core#6) is only recorded on request and leaves the
+  // result untouched.
+  const auto checker =
+    dbp::test::MapBuilder(30.0, 30.0).border().box(0.0, 6.0, 20.0, 30.0).box(24.0, 0.0, 30.0, 30.0).checker();
+  dbp::HybridAStar planner(checker);
+  const dbg::Pose2 a{2.0, 4.0, 0.0};
+  const dbg::Pose2 b{22.0, 25.0, dbg::kPi / 2.0};
+  const auto plain = planner.plan(a, b);
+  dbp::PlanLimits limits;
+  limits.record_tree = true;
+  const auto recorded = planner.plan(a, b, limits);
+  ASSERT_EQ(plain.error, dbp::PlanError::kNone);
+  ASSERT_EQ(recorded.error, dbp::PlanError::kNone);
+  EXPECT_TRUE(plain.tree.empty());
+  EXPECT_EQ(recorded.expanded, plain.expanded);
+  EXPECT_EQ(recorded.cost, plain.cost);
+  ASSERT_EQ(recorded.path.segments().size(), plain.path.segments().size());
+  for (std::size_t i = 0; i < plain.path.segments().size(); ++i) {
+    EXPECT_EQ(recorded.path.segments()[i].length, plain.path.segments()[i].length);
+    EXPECT_EQ(recorded.path.segments()[i].curvature, plain.path.segments()[i].curvature);
+  }
+  // One edge per expanded node except the start, each a short motion leaving from an earlier node.
+  EXPECT_EQ(recorded.tree.size() + 1, recorded.expanded);
+  EXPECT_TRUE(dbg::approx_equal(recorded.tree.front().from, a, 1e-12));
+  for (const auto & edge : recorded.tree) {
+    EXPECT_LE(dbg::distance(edge.from, edge.to), planner.params().motion.arc_length + 1e-9);
+    EXPECT_TRUE(edge.direction == 1 || edge.direction == -1);
+  }
+}
+
 TEST(HybridAStar, CorridorWithLCorner)
 {
   // 4 m wide corridor east along y = 2..6, then north along x = 20..24.

@@ -17,6 +17,7 @@ find_package(rclcpp_action REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(tf2_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
 
 # No fused multiply-add contraction: byte-identical paths on ARM64 and x86_64 (same as the libraries).
 set(DELIVERY_BOT_PLANNER_FLAGS "")
@@ -55,6 +56,7 @@ target_link_libraries(planner_node PUBLIC
   ${nav_msgs_TARGETS}
   ${geometry_msgs_TARGETS}
   ${tf2_msgs_TARGETS}
+  ${visualization_msgs_TARGETS}
   ${delivery_bot_interfaces_TARGETS}
 )
 target_compile_options(planner_node PRIVATE ${DELIVERY_BOT_PLANNER_FLAGS})

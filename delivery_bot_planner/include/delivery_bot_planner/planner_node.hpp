@@ -17,6 +17,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
 
 #include "delivery_bot_collision/collision_checker.hpp"
 #include "delivery_bot_collision/footprint.hpp"
@@ -61,6 +62,10 @@ private:
   delivery_bot_geometry::Path post_process(
     const Snapshot & snap, const PlanResult & planned, PlanPath::Result & result) const;
   [[nodiscard]] nav_msgs::msg::Path to_message(const delivery_bot_geometry::Path & path) const;
+  /// viz: the search tree of a search (not of a reused path) on /viz/planner/search_tree (delivery_bot_core#6).
+  void publish_tree(
+    const PlanResult & planned, const delivery_bot_geometry::Pose2 & start,
+    const delivery_bot_geometry::Pose2 & goal) const;
 
   // Parameters.
   std::string map_frame_;
@@ -69,6 +74,7 @@ private:
   double path_resolution_{0.05};
   PlannerParams planner_params_;
   bool smooth_enabled_{true};
+  bool viz_{false};  // debug markers, off on the robot
   SmoothParams smooth_params_;
   delivery_bot_collision::FootprintParams footprint_params_;
   delivery_bot_collision::CheckerParams checker_params_;
@@ -77,6 +83,7 @@ private:
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_subscription_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_static_subscription_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr plan_publisher_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr tree_publisher_;  // only with viz
   rclcpp::Publisher<delivery_bot_interfaces::msg::Heartbeat>::SharedPtr heartbeat_publisher_;
   rclcpp::TimerBase::SharedPtr heartbeat_timer_;
   rclcpp_action::Server<PlanPath>::SharedPtr action_server_;
