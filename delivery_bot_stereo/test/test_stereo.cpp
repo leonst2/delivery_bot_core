@@ -137,6 +137,26 @@ TEST(Matching, TexturelessHasNoReliableMatches)
   EXPECT_EQ(std::count_if(result.begin(), result.end(), [](float d) { return std::isfinite(d); }), 0);
 }
 
+TEST(Matching, RequiresEnoughDisparitiesForUniqueness)
+{
+  constexpr int width = 80;
+  constexpr int height = 60;
+  const auto pair = images(width, height, 2);
+  ds::MatcherParams params;
+  for (int maximum : {1, 2, 3}) {
+    params.max_disparity = maximum;
+    EXPECT_THROW(ds::match(pair.first, pair.second, width, height, params), std::invalid_argument);
+  }
+  params.max_disparity = 4;
+  const auto result = ds::match(pair.first, pair.second, width, height, params);
+  EXPECT_GT(std::count_if(result.begin(), result.end(), [](float d) {
+    return std::isfinite(d) && std::abs(d - 2.0F) < 0.5F;
+  }), 1000);
+  const std::vector<std::uint8_t> flat(width * height, 127);
+  const auto ambiguous = ds::match(flat, flat, width, height, params);
+  EXPECT_EQ(std::count_if(ambiguous.begin(), ambiguous.end(), [](float d) { return std::isfinite(d); }), 0);
+}
+
 TEST(Matching, IndependentImagesDoNotCreateReliableMatches)
 {
   auto pair = images(320, 240, 8);

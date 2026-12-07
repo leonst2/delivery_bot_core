@@ -192,7 +192,7 @@ std::vector<float> match(
 {
   if (
     width <= 0 || height <= 0 || left.size() != static_cast<std::size_t>(width * height) ||
-    right.size() != left.size() || params.max_disparity < 2 || params.max_disparity >= width || params.radius < 1 ||
+    right.size() != left.size() || params.max_disparity < 4 || params.max_disparity >= width || params.radius < 1 ||
     params.radius > 15 || params.radius * 2 + 5 >= height || params.uniqueness < 0 || params.uniqueness > 100 ||
     !std::isfinite(params.consistency) || params.consistency < 0 || !std::isfinite(params.max_cost) ||
     params.max_cost < 0 || params.max_cost > 24) {

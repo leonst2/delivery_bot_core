@@ -52,7 +52,7 @@ StereoNode::StereoNode(const rclcpp::NodeOptions & options)
   base_frame_ = declare_parameter("base_frame", std::string("base_link"));
   const double heartbeat_period = declare_parameter("heartbeat_period", 0.25);
   if (
-    matcher_.max_disparity < 2 || matcher_.radius < 1 || matcher_.radius > 15 || matcher_.uniqueness < 0 ||
+    matcher_.max_disparity < 4 || matcher_.radius < 1 || matcher_.radius > 15 || matcher_.uniqueness < 0 ||
     matcher_.uniqueness > 100 || !std::isfinite(matcher_.consistency) || matcher_.consistency < 0 ||
     !std::isfinite(matcher_.max_cost) || matcher_.max_cost < 0 || matcher_.max_cost > 24 ||
     !std::isfinite(voxel_size_) || voxel_size_ < 0.05 || !std::isfinite(ground_max_z_) || !std::isfinite(max_depth_) ||

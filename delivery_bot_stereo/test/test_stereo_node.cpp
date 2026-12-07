@@ -136,6 +136,18 @@ protected:
   std::vector<Heartbeat> heartbeats_;
 };
 
+TEST_F(StereoNodeTest, RequiresEnoughDisparitiesForUniqueness)
+{
+  for (int maximum : {1, 2, 3}) {
+    rclcpp::NodeOptions options;
+    options.parameter_overrides({rclcpp::Parameter("max_disparity", maximum)});
+    EXPECT_THROW(delivery_bot_stereo::StereoNode node(options), std::invalid_argument);
+  }
+  rclcpp::NodeOptions options;
+  options.parameter_overrides({rclcpp::Parameter("max_disparity", 4)});
+  EXPECT_NO_THROW(delivery_bot_stereo::StereoNode node(options));
+}
+
 TEST_F(StereoNodeTest, PairsSameStampsAndPublishesOpticalDisparityAndBaseCloud)
 {
   calibration();

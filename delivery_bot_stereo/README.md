@@ -27,7 +27,7 @@ the optical TF; points at or below `ground_max_z` are discarded, then one point 
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
-| `max_disparity` | 32 | Maximum searched positive disparity in pixels. With the sim calibration this corresponds to approximately 1 m minimum depth. Increase for nearer objects at additional CPU cost. |
+| `max_disparity` | 32 | Maximum searched positive disparity in pixels (minimum 4, to allow a non-adjacent uniqueness candidate). With the sim calibration this corresponds to approximately 1 m minimum depth. Increase for nearer objects at additional CPU cost. |
 | `window_radius` | 3 | Census-cost aggregation radius in pixels |
 | `uniqueness_percent` | 15 | Minimum cost separation from a non-adjacent disparity |
 | `consistency_pixels` | 1.0 | Maximum left/right disparity disagreement |
