@@ -34,7 +34,11 @@ RUN chmod +x /usr/local/bin/check_forbidden_packages.sh /usr/local/bin/viz_entry
     && check_forbidden_packages.sh
 
 # Software OpenGL on the virtual display (no GPU in the container).
-ENV LIBGL_ALWAYS_SOFTWARE=1 \
+# UDPv4 only: next to the stack's container on host networking, Fast DDS sees the same host and would send the data
+# over shared memory, but each container has its own /dev/shm. Discovery then works and no sample ever arrives
+# (RViz: "No tf data"). Without shared-memory locators, the publishers fall back to UDP.
+ENV FASTDDS_BUILTIN_TRANSPORTS=UDPv4 \
+    LIBGL_ALWAYS_SOFTWARE=1 \
     DISPLAY=:99 \
     VIZ_RESOLUTION=1600x1000 \
     VIZ_PORT=6080 \
