@@ -11,7 +11,7 @@ ros2 launch delivery_bot_bringup stack.launch.py sim:=true|false map:=<path>
 | `sim` | `false` | Adds the `params/sim.yaml` overlay |
 | `map` | empty | Path of the static map, passed to the nodes as `map_path` |
 | `localization` | `mcl` | `mcl` or `ground_truth` (simulation runs only) |
-| `perception`, `mapping`, `planning`, `executive` | `true` | Set to `false` to skip that stage for partial runs |
+| `perception`, `mapping`, `planning`, `executive` | `true` | Set to `false` to skip that stage for partial runs; `mapping:=full` also enables global occupancy mapping |
 | `viz` | `false` | Starts the `viz` node and the planner/step-controller debug markers (`/viz/*`, see [delivery_bot_viz](../delivery_bot_viz/README.md)). Off on the robot to save bandwidth |
 
 ## Nodes
