@@ -121,7 +121,7 @@ private:
     if (edge.samples.empty()) {
       return false;
     }
-    if (edge.fixed || time == 0) {
+    if (edge.fixed) {
       out = edge.samples.back().pose;
       return true;
     }
