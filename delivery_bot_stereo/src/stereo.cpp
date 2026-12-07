@@ -38,17 +38,17 @@ void validate(const Camera & c)
     if (!std::isfinite(v)) {
       throw std::invalid_argument("non-finite distortion coefficient");
     }
-    Eigen::Matrix3d rotation;
-    for (int i = 0; i < 9; ++i) {
-      rotation(i / 3, i % 3) = c.r[static_cast<std::size_t>(i)];
-    }
-    if (
-      !(rotation * rotation.transpose()).isApprox(Eigen::Matrix3d::Identity(), 1e-5) ||
-      std::abs(rotation.determinant() - 1.0) > 1e-5 || std::abs(c.p[1]) > 1e-9 || std::abs(c.p[4]) > 1e-9 ||
-      std::abs(c.p[7]) > 1e-9 || std::abs(c.p[8]) > 1e-9 || std::abs(c.p[9]) > 1e-9 || std::abs(c.p[10] - 1.0) > 1e-9 ||
-      std::abs(c.p[11]) > 1e-9) {
-      throw std::invalid_argument("invalid rectification rotation or projection matrix");
-    }
+  }
+  Eigen::Matrix3d rotation;
+  for (int i = 0; i < 9; ++i) {
+    rotation(i / 3, i % 3) = c.r[static_cast<std::size_t>(i)];
+  }
+  if (
+    !(rotation * rotation.transpose()).isApprox(Eigen::Matrix3d::Identity(), 1e-5) ||
+    std::abs(rotation.determinant() - 1.0) > 1e-5 || std::abs(c.p[1]) > 1e-9 || std::abs(c.p[4]) > 1e-9 ||
+    std::abs(c.p[7]) > 1e-9 || std::abs(c.p[8]) > 1e-9 || std::abs(c.p[9]) > 1e-9 || std::abs(c.p[10] - 1.0) > 1e-9 ||
+    std::abs(c.p[11]) > 1e-9) {
+    throw std::invalid_argument("invalid rectification rotation or projection matrix");
   }
 }
 
