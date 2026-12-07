@@ -109,7 +109,7 @@ def load_map(path):
         occupied = float(metadata['occupied_thresh'])
         free = float(metadata['free_thresh'])
         negate = metadata['negate']
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f'invalid or missing map metadata: {exc}') from exc
     if not isinstance(image, str) or not image:
         raise ValueError('image must be a non-empty path')
