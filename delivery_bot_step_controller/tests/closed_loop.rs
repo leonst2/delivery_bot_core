@@ -384,3 +384,28 @@ fn rejects_bad_goals() {
     let c = StepController::new(&params, &reverse, 0.5, 5.0, 0.0).unwrap();
     assert!(c.report().timeout > 0.5 / params.max_speed_reverse);
 }
+
+#[test]
+fn tracking_points_follow_the_progress() {
+    // The debug visualization (delivery_bot_core#6) draws the closest point and the preview point: on a straight
+    // path they are the progress and curvature_preview further on.
+    let params = Params::default();
+    let path = Path::new(
+        Pose2::new(0.0, 0.0, 0.0),
+        vec![Segment {
+            curvature: 0.0,
+            length: 2.0,
+        }],
+    );
+    let poses = sample(&path, 0.0, 2.0);
+    let mut controller = StepController::new(&params, &poses, STEP, 0.0, 0.0).unwrap();
+    let (closest, preview) = controller.tracking_points();
+    assert!(closest.x.abs() < 1e-9 && closest.y.abs() < 1e-9);
+    assert!((preview.x - params.curvature_preview).abs() < 1e-9);
+    let mut bike = Bicycle::new(Pose2::new(0.3, 0.02, 0.0), &params);
+    bike.speed = 0.2;
+    controller.update(&inputs(&bike), DT);
+    let (closest, preview) = controller.tracking_points();
+    assert!((closest.x - 0.3).abs() < 1e-9 && closest.y.abs() < 1e-9);
+    assert!((preview.x - closest.x - params.curvature_preview).abs() < 1e-9);
+}

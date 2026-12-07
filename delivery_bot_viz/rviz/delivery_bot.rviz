@@ -1,0 +1,625 @@
+Panels:
+- Class: rviz_common/Displays
+  Name: Displays
+  Help Height: 0
+  Splitter Ratio: 0.6
+  Tree Height: 850
+  Property Tree Widget:
+    Expanded: []
+    Splitter Ratio: 0.6
+Visualization Manager:
+  Class: ''
+  Displays:
+  - Class: rviz_default_plugins/Grid
+    Name: Grid
+    Enabled: true
+    Value: true
+    Cell Size: 1
+    Plane Cell Count: 40
+    Reference Frame: <Fixed Frame>
+    Color: 160; 160; 164
+    Alpha: 0.4
+    Line Style:
+      Value: Lines
+      Line Width: 0.03
+    Normal Cell Count: 0
+    Offset:
+      X: 0
+      Y: 0
+      Z: 0
+    Plane: XY
+  - Class: rviz_default_plugins/Map
+    Name: /map
+    Enabled: true
+    Value: true
+    Alpha: 0.8
+    Color Scheme: map
+    Draw Behind: true
+    Topic:
+      Depth: 1
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /map
+    Update Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /map_updates
+    Use Timestamp: false
+  - Class: rviz_default_plugins/Map
+    Name: /costmap/global
+    Enabled: true
+    Value: true
+    Alpha: 0.5
+    Color Scheme: costmap
+    Draw Behind: false
+    Topic:
+      Depth: 1
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /costmap/global
+    Update Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /costmap/global_updates
+    Use Timestamp: false
+  - Class: rviz_default_plugins/Map
+    Name: /costmap/local
+    Enabled: true
+    Value: true
+    Alpha: 0.6
+    Color Scheme: costmap
+    Draw Behind: false
+    Topic:
+      Depth: 1
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /costmap/local
+    Update Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /costmap/local_updates
+    Use Timestamp: false
+  - Class: rviz_default_plugins/RobotModel
+    Name: Robot
+    Enabled: true
+    Value: true
+    Alpha: 1
+    Description Source: Topic
+    Description Topic:
+      Depth: 1
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /robot_description
+    Visual Enabled: true
+    Collision Enabled: false
+    Update Interval: 0
+    TF Prefix: ''
+  - Class: rviz_default_plugins/TF
+    Name: TF
+    Enabled: true
+    Value: true
+    Show Arrows: false
+    Show Axes: true
+    Show Names: false
+    Marker Scale: 0.4
+    Update Interval: 0
+    Frame Timeout: 15
+    Frames:
+      All Enabled: true
+  - Class: rviz_default_plugins/LaserScan
+    Name: /scan
+    Enabled: true
+    Value: true
+    Alpha: 1
+    Color: 255; 60; 60
+    Color Transformer: FlatColor
+    Decay Time: 0
+    Position Transformer: XYZ
+    Selectable: true
+    Size (Pixels): 3
+    Size (m): 0.04
+    Style: Flat Squares
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Value: /scan
+    Use Fixed Frame: true
+  - Class: rviz_default_plugins/LaserScan
+    Name: /scan/filtered
+    Enabled: true
+    Value: true
+    Alpha: 1
+    Color: 255; 220; 0
+    Color Transformer: FlatColor
+    Decay Time: 0
+    Position Transformer: XYZ
+    Selectable: true
+    Size (Pixels): 3
+    Size (m): 0.05
+    Style: Flat Squares
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Value: /scan/filtered
+    Use Fixed Frame: true
+  - Class: rviz_default_plugins/PointCloud2
+    Name: /perception/points
+    Enabled: true
+    Value: true
+    Alpha: 1
+    Color: 0; 255; 255
+    Color Transformer: FlatColor
+    Decay Time: 0
+    Position Transformer: XYZ
+    Selectable: true
+    Size (Pixels): 4
+    Size (m): 0.05
+    Style: Points
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Value: /perception/points
+    Use Fixed Frame: true
+  - Class: rviz_default_plugins/PointCloud2
+    Name: /stereo/points
+    Enabled: true
+    Value: true
+    Alpha: 1
+    Color: 170; 120; 255
+    Color Transformer: FlatColor
+    Decay Time: 0
+    Position Transformer: XYZ
+    Selectable: true
+    Size (Pixels): 4
+    Size (m): 0.05
+    Style: Points
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Value: /stereo/points
+    Use Fixed Frame: true
+  - Class: rviz_default_plugins/PointCloud2
+    Name: /perception/side_points
+    Enabled: true
+    Value: true
+    Alpha: 1
+    Color: 255; 120; 0
+    Color Transformer: FlatColor
+    Decay Time: 0
+    Position Transformer: XYZ
+    Selectable: true
+    Size (Pixels): 4
+    Size (m): 0.05
+    Style: Points
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Value: /perception/side_points
+    Use Fixed Frame: true
+  - Class: rviz_default_plugins/Odometry
+    Name: /odom
+    Enabled: true
+    Value: true
+    Angle Tolerance: 0.1
+    Position Tolerance: 0.1
+    Keep: 20
+    Shape:
+      Value: Arrow
+      Color: 0; 170; 255
+      Alpha: 1
+      Shaft Length: 0.4
+      Shaft Radius: 0.03
+      Head Length: 0.12
+      Head Radius: 0.07
+    Covariance:
+      Value: false
+    Topic:
+      Depth: 10
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /odom
+  - Class: rviz_default_plugins/Odometry
+    Name: /ground_truth/odom
+    Enabled: true
+    Value: true
+    Angle Tolerance: 0.1
+    Position Tolerance: 0.1
+    Keep: 20
+    Shape:
+      Value: Arrow
+      Color: 200; 200; 200
+      Alpha: 1
+      Shaft Length: 0.4
+      Shaft Radius: 0.03
+      Head Length: 0.12
+      Head Radius: 0.07
+    Covariance:
+      Value: false
+    Topic:
+      Depth: 10
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /ground_truth/odom
+  - Class: rviz_default_plugins/PoseWithCovariance
+    Name: /pose
+    Enabled: true
+    Value: true
+    Covariance:
+      Value: false
+      Position:
+        Value: true
+        Alpha: 0.3
+        Color: 204; 51; 204
+        Scale: 1
+      Orientation:
+        Value: true
+        Alpha: 0.5
+        Color: 255; 255; 127
+        Color Style: Unique
+        Frame: Local
+        Offset: 1
+        Scale: 1
+    Shape: Arrow
+    Color: 255; 25; 255
+    Alpha: 1
+    Shaft Length: 0.6
+    Shaft Radius: 0.04
+    Head Length: 0.15
+    Head Radius: 0.09
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /pose
+  - Class: rviz_default_plugins/PoseArray
+    Name: /particles
+    Enabled: true
+    Value: true
+    Alpha: 1
+    Arrow Length: 0.2
+    Color: 255; 25; 0
+    Shape: Arrow (Flat)
+    Topic:
+      Depth: 2
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /particles
+  - Class: rviz_default_plugins/Path
+    Name: /plan
+    Enabled: true
+    Value: true
+    Alpha: 1
+    Buffer Length: 1
+    Color: 25; 255; 0
+    Line Style: Billboards
+    Line Width: 0.04
+    Pose Style: None
+    Offset:
+      X: 0
+      Y: 0
+      Z: 0.02
+    Topic:
+      Depth: 1
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /plan
+  - Class: rviz_default_plugins/Pose
+    Name: /goal_pose
+    Enabled: true
+    Value: true
+    Alpha: 1
+    Axes Length: 1
+    Axes Radius: 0.1
+    Color: 255; 0; 255
+    Head Length: 0.25
+    Head Radius: 0.15
+    Shaft Length: 0.8
+    Shaft Radius: 0.05
+    Shape: Arrow
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /goal_pose
+  - Class: rviz_default_plugins/Polygon
+    Name: /safety/stop_zone
+    Enabled: true
+    Value: true
+    Alpha: 1
+    Color: 255; 0; 0
+    Topic:
+      Depth: 1
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /safety/stop_zone
+  - Class: rviz_default_plugins/MarkerArray
+    Name: /viz/planner/search_tree
+    Enabled: true
+    Value: true
+    Namespaces: {}
+    Topic:
+      Depth: 10
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /viz/planner/search_tree
+  - Class: rviz_default_plugins/MarkerArray
+    Name: /viz/step
+    Enabled: true
+    Value: true
+    Namespaces: {}
+    Topic:
+      Depth: 10
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /viz/step
+  - Class: rviz_default_plugins/MarkerArray
+    Name: /viz/tracked_obstacles
+    Enabled: true
+    Value: true
+    Namespaces: {}
+    Topic:
+      Depth: 10
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /viz/tracked_obstacles
+  - Class: rviz_default_plugins/MarkerArray
+    Name: /viz/ground_truth/dynamic_objects
+    Enabled: true
+    Value: true
+    Namespaces: {}
+    Topic:
+      Depth: 10
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /viz/ground_truth/dynamic_objects
+  - Class: rviz_default_plugins/MarkerArray
+    Name: /viz/grid_step
+    Enabled: true
+    Value: true
+    Namespaces: {}
+    Topic:
+      Depth: 10
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /viz/grid_step
+  - Class: rviz_default_plugins/MarkerArray
+    Name: /viz/footprint
+    Enabled: true
+    Value: true
+    Namespaces: {}
+    Topic:
+      Depth: 10
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /viz/footprint
+  - Class: rviz_default_plugins/MarkerArray
+    Name: /viz/drive_cmd
+    Enabled: true
+    Value: true
+    Namespaces: {}
+    Topic:
+      Depth: 10
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /viz/drive_cmd
+  - Class: rviz_default_plugins/MarkerArray
+    Name: /viz/imu
+    Enabled: false
+    Value: false
+    Namespaces: {}
+    Topic:
+      Depth: 10
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /viz/imu
+  - Class: rviz_default_plugins/MarkerArray
+    Name: /viz/collisions
+    Enabled: true
+    Value: true
+    Namespaces: {}
+    Topic:
+      Depth: 10
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /viz/collisions
+  - Class: rviz_default_plugins/MarkerArray
+    Name: /viz/pose_covariance
+    Enabled: true
+    Value: true
+    Namespaces: {}
+    Topic:
+      Depth: 10
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /viz/pose_covariance
+  - Class: rviz_default_plugins/Image
+    Name: /stereo/left/image_raw
+    Enabled: false
+    Value: false
+    Max Value: 1
+    Min Value: 0
+    Median window: 5
+    Normalize Range: true
+    Topic:
+      Depth: 1
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Value: /stereo/left/image_raw
+  - Class: rviz_default_plugins/Image
+    Name: /stereo/disparity
+    Enabled: false
+    Value: false
+    Max Value: 1
+    Min Value: 0
+    Median window: 5
+    Normalize Range: true
+    Topic:
+      Depth: 1
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Value: /stereo/disparity
+  - Class: rviz_default_plugins/Image
+    Name: /mono/left/image_raw
+    Enabled: false
+    Value: false
+    Max Value: 1
+    Min Value: 0
+    Median window: 5
+    Normalize Range: true
+    Topic:
+      Depth: 1
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Value: /mono/left/image_raw
+  - Class: rviz_default_plugins/Image
+    Name: /mono/right/image_raw
+    Enabled: false
+    Value: false
+    Max Value: 1
+    Min Value: 0
+    Median window: 5
+    Normalize Range: true
+    Topic:
+      Depth: 1
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Value: /mono/right/image_raw
+  Enabled: true
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: map
+    Frame Rate: 30
+  Name: root
+  Tools:
+  - Class: rviz_default_plugins/Interact
+    Hide Inactive Objects: true
+  - Class: rviz_default_plugins/MoveCamera
+  - Class: rviz_default_plugins/Select
+  - Class: rviz_default_plugins/FocusCamera
+  - Class: rviz_default_plugins/Measure
+    Line color: 128; 128; 0
+  - Class: rviz_default_plugins/SetInitialPose
+    Covariance x: 0.0625
+    Covariance y: 0.0625
+    Covariance yaw: 0.0685
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /initialpose
+  - Class: rviz_default_plugins/PublishPoint
+    Single click: true
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /clicked_point
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Current View
+      Target Frame: base_link
+      Distance: 12
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0
+      Focal Shape Fixed Size: true
+      Focal Shape Size: 0.05
+      Invert Z Axis: false
+      Near Clip Distance: 0.01
+      Pitch: 0.9
+      Yaw: 3.14
+      Value: Orbit (rviz)
+    Saved: null
+Window Geometry:
+  Displays:
+    collapsed: false
+  Height: 1000
+  Width: 1600
+  Hide Left Dock: false
+  Hide Right Dock: true
+  X: 0
+  Y: 0

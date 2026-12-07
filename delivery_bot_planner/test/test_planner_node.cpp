@@ -9,6 +9,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -20,6 +21,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
 
 #include "delivery_bot_planner/planner_node.hpp"
 
@@ -69,7 +71,7 @@ protected:
   void SetUp() override
   {
     rclcpp::NodeOptions options;
-    options.parameter_overrides({{"map_topic", std::string("/test/map")}, {"default_time_limit", 5.0}});
+    options.parameter_overrides({{"map_topic", std::string("/test/map")}, {"default_time_limit", 5.0}, {"viz", viz()}});
     planner_ = std::make_shared<delivery_bot_planner::PlannerNode>(options);
     helper_ = std::make_shared<rclcpp::Node>("planner_test_helper");
     const auto latched = rclcpp::QoS(1).transient_local().reliable();
@@ -77,6 +79,11 @@ protected:
     tf_publisher_ = helper_->create_publisher<tf2_msgs::msg::TFMessage>("/tf", 100);
     plan_subscription_ = helper_->create_subscription<nav_msgs::msg::Path>(
       "/plan", latched, [this](const nav_msgs::msg::Path & path) { plans_received_ += path.poses.empty() ? 0 : 1; });
+    tree_subscription_ = helper_->create_subscription<visualization_msgs::msg::MarkerArray>(
+      "/viz/planner/search_tree", latched, [this](const visualization_msgs::msg::MarkerArray & markers) {
+        const std::lock_guard<std::mutex> lock(detail_mutex_);
+        last_tree_ = markers;
+      });
     heartbeat_subscription_ = helper_->create_subscription<delivery_bot_interfaces::msg::Heartbeat>(
       "/heartbeat", 10, [this](const delivery_bot_interfaces::msg::Heartbeat & h) {
         const std::lock_guard<std::mutex> lock(detail_mutex_);
@@ -88,6 +95,8 @@ protected:
     spinner_ = std::thread([this] { executor_.spin(); });
     ASSERT_TRUE(client_->wait_for_action_server(5s));
   }
+
+  [[nodiscard]] virtual bool viz() const { return false; }
 
   void TearDown() override
   {
@@ -122,12 +131,21 @@ protected:
   rclcpp::Publisher<tf2_msgs::msg::TFMessage>::SharedPtr tf_publisher_;
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr plan_subscription_;
   rclcpp::Subscription<delivery_bot_interfaces::msg::Heartbeat>::SharedPtr heartbeat_subscription_;
+  rclcpp::Subscription<visualization_msgs::msg::MarkerArray>::SharedPtr tree_subscription_;
   rclcpp_action::Client<PlanPath>::SharedPtr client_;
   rclcpp::executors::MultiThreadedExecutor executor_;
   std::thread spinner_;
   std::atomic<int> plans_received_{0};
   std::mutex detail_mutex_;
-  std::string last_detail_;  // heartbeat detail, written by the executor thread
+  std::string last_detail_;                                        // heartbeat detail, written by the executor thread
+  std::optional<visualization_msgs::msg::MarkerArray> last_tree_;  // guarded by detail_mutex_
+};
+
+// viz: true (delivery_bot_core#6): the planner also publishes its search tree.
+class PlannerNodeVizTest : public PlannerNodeTest
+{
+protected:
+  [[nodiscard]] bool viz() const override { return true; }
 };
 
 }  // namespace
@@ -220,4 +238,45 @@ TEST_F(PlannerNodeTest, RejectsGoalsInOtherFrames)
   const auto result = plan(goal);
   EXPECT_EQ(result.code, rclcpp_action::ResultCode::ABORTED);
   EXPECT_EQ(result.result->error_code, PlanPath::Result::ERROR_INVALID_GOAL);
+}
+
+TEST_F(PlannerNodeTest, NoSearchTreeWithoutViz)
+{
+  // Waiting for the map also makes sure the executor spins before TearDown cancels it.
+  publish_map_and_wait();
+  EXPECT_EQ(helper_->count_publishers("/viz/planner/search_tree"), 0U);
+}
+
+TEST_F(PlannerNodeVizTest, PublishesTheSearchTree)
+{
+  publish_map_and_wait();
+  PlanPath::Goal goal;
+  goal.start = pose("map", 3.0, 3.0, 0.0);
+  goal.goal = pose("map", 15.0, 14.0, 1.5);
+  goal.time_limit = 2.0F;
+  ASSERT_EQ(plan(goal).code, rclcpp_action::ResultCode::SUCCEEDED);
+  std::optional<visualization_msgs::msg::MarkerArray> tree;
+  for (int i = 0; i < 40 && !tree; ++i) {
+    std::this_thread::sleep_for(50ms);
+    const std::lock_guard<std::mutex> lock(detail_mutex_);
+    tree = last_tree_;
+  }
+  ASSERT_TRUE(tree.has_value());
+  // DELETEALL, the tree (absent when the first Reeds-Shepp shot already reaches the goal), start and goal arrows.
+  // What the tree holds is checked in test_hybrid_astar.cpp (RecordingTheTreeDoesNotChangeTheSearch).
+  const auto markers = tree.value_or(visualization_msgs::msg::MarkerArray{}).markers;
+  ASSERT_GE(markers.size(), 3U);
+  ASSERT_LE(markers.size(), 4U);
+  EXPECT_EQ(markers.front().action, visualization_msgs::msg::Marker::DELETEALL);
+  if (markers.size() == 4U) {
+    EXPECT_EQ(markers[1].type, visualization_msgs::msg::Marker::LINE_LIST);
+    EXPECT_EQ(markers[1].header.frame_id, "map");
+    EXPECT_EQ(markers[1].points.size() % 2, 0U);
+    EXPECT_EQ(markers[1].colors.size(), markers[1].points.size());
+  }
+  const auto & start = markers[markers.size() - 2];
+  const auto & end = markers.back();
+  EXPECT_EQ(start.header.frame_id, "map");
+  EXPECT_NEAR(start.pose.position.x, 3.0, 1e-9);
+  EXPECT_NEAR(end.pose.position.x, 15.0, 1e-9);
 }

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -78,6 +79,7 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
   p.goal_yaw_tolerance = declare_parameter("goal_yaw_tolerance", p.goal_yaw_tolerance);
   p.min_run_length = declare_parameter("min_run_length", p.min_run_length);
   smooth_enabled_ = declare_parameter("smooth.enabled", smooth_enabled_);
+  viz_ = declare_parameter("viz", viz_);
   smooth_params_.window =
     static_cast<std::size_t>(declare_parameter("smooth.window", static_cast<std::int64_t>(smooth_params_.window)));
   smooth_params_.passes =
@@ -92,6 +94,9 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
     "/tf_static", rclcpp::QoS(100).transient_local(),
     [this](const tf2_msgs::msg::TFMessage & message) { on_tf(message); });
   plan_publisher_ = create_publisher<nav_msgs::msg::Path>("/plan", latched);
+  if (viz_) {
+    tree_publisher_ = create_publisher<visualization_msgs::msg::MarkerArray>("/viz/planner/search_tree", latched);
+  }
   heartbeat_publisher_ = create_publisher<Heartbeat>("/heartbeat", 10);
   // A wall timer runs on the steady clock: with use_sim_time, ROS timers stop without /clock.
   heartbeat_timer_ =
@@ -181,6 +186,81 @@ nav_msgs::msg::Path PlannerNode::to_message(const dbg::Path & path) const
   return message;
 }
 
+void PlannerNode::publish_tree(const PlanResult & planned, const dbg::Pose2 & start, const dbg::Pose2 & goal) const
+{
+  if (!tree_publisher_ || planned.expanded == 0) {
+    return;  // viz off, or a reused path (no search)
+  }
+  using visualization_msgs::msg::Marker;
+  std_msgs::msg::Header header;
+  header.frame_id = map_frame_;
+  header.stamp = now();
+  visualization_msgs::msg::MarkerArray markers;
+  Marker clear;
+  clear.header = header;
+  clear.action = Marker::DELETEALL;
+  markers.markers.push_back(clear);
+
+  constexpr double kZ = 0.03;  // just above the map
+  Marker tree;
+  tree.header = header;
+  tree.ns = "search_tree";
+  tree.id = 0;
+  tree.type = Marker::LINE_LIST;
+  tree.action = Marker::ADD;
+  tree.pose.orientation.w = 1.0;
+  tree.scale.x = 0.01;
+  tree.color.a = 1.0;
+  std_msgs::msg::ColorRGBA forward;
+  forward.r = 0.3F;
+  forward.g = 0.6F;
+  forward.b = 1.0F;
+  forward.a = 0.6F;
+  std_msgs::msg::ColorRGBA reverse;
+  reverse.r = 1.0F;
+  reverse.g = 0.5F;
+  reverse.b = 0.1F;
+  reverse.a = 0.6F;
+  tree.points.reserve(2 * planned.tree.size());
+  tree.colors.reserve(2 * planned.tree.size());
+  for (const SearchEdge & edge : planned.tree) {
+    for (const dbg::Pose2 & pose : {edge.from, edge.to}) {
+      geometry_msgs::msg::Point point;
+      point.x = pose.x;
+      point.y = pose.y;
+      point.z = kZ;
+      tree.points.push_back(point);
+      tree.colors.push_back(edge.direction < 0 ? reverse : forward);
+    }
+  }
+  if (!tree.points.empty()) {
+    markers.markers.push_back(tree);
+  }
+
+  int id = 1;
+  for (const dbg::Pose2 & pose : {start, goal}) {
+    Marker arrow;
+    arrow.header = header;
+    arrow.ns = "search_ends";
+    arrow.id = id++;
+    arrow.type = Marker::ARROW;
+    arrow.action = Marker::ADD;
+    arrow.pose.position.x = pose.x;
+    arrow.pose.position.y = pose.y;
+    arrow.pose.position.z = kZ;
+    arrow.pose.orientation.z = std::sin(pose.yaw / 2.0);
+    arrow.pose.orientation.w = std::cos(pose.yaw / 2.0);
+    arrow.scale.x = 0.6;
+    arrow.scale.y = 0.08;
+    arrow.scale.z = 0.08;
+    arrow.color.g = 1.0F;
+    arrow.color.r = id == 2 ? 0.2F : 1.0F;
+    arrow.color.a = 1.0F;
+    markers.markers.push_back(arrow);
+  }
+  tree_publisher_->publish(markers);
+}
+
 PlannerNode::Snapshot PlannerNode::snapshot(const PlanPath::Goal & goal)
 {
   const std::lock_guard<std::mutex> lock(state_mutex_);
@@ -236,6 +316,7 @@ PlanResult PlannerNode::search(
   limits.deadline = started + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                 std::chrono::duration<double>(time_limit));
   limits.cancelled = [&goal_handle] { return goal_handle->is_canceling(); };
+  limits.record_tree = viz_;
   limits.progress = [&goal_handle](std::size_t expanded) {
     auto feedback = std::make_shared<PlanPath::Feedback>();
     feedback->expanded_nodes = static_cast<std::uint32_t>(expanded);
@@ -268,6 +349,7 @@ void PlannerNode::execute(const std::shared_ptr<GoalHandle> & goal_handle)
   }
   const dbg::Pose2 target = to_pose(goal->goal.pose);
   const PlanResult planned = search(snap, target, goal_handle, started);
+  publish_tree(planned, snap.start.value_or(dbg::Pose2{}), target);
   if (planned.error == PlanError::kCancelled) {
     result->error_code = PlanPath::Result::ERROR_NO_PATH;
     goal_handle->canceled(result);

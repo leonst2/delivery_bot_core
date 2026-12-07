@@ -9,12 +9,18 @@ setup(
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/rviz', ['rviz/delivery_bot.rviz']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='Leon Stiffel',
     maintainer_email='leonstiffel@gmail.com',
-    description='Debug visualization.',
+    description='Debug visualization: marker topics and an RViz configuration.',
     license='Proprietary',
     tests_require=['pytest'],
+    entry_points={
+        'console_scripts': [
+            'viz = delivery_bot_viz.node:main',
+        ],
+    },
 )

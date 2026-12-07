@@ -1,6 +1,8 @@
 """Starts the whole stack, stage by stage. sim:=true adds the simulation overlay (params/sim.yaml).
 
-Each stage starts when every node of the previous stage has sent a heartbeat, not after a fixed delay.
+Each stage starts when every node of the previous stage has sent a heartbeat, not after a fixed delay. viz:=true also
+starts the viz node and turns on the debug markers of the planner and the step controller (off by default, so the robot
+doesn't spend bandwidth on them).
 """
 
 import os
@@ -13,21 +15,21 @@ from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from delivery_bot_bringup.stack import LOCALIZATION_MODES, OPTIONAL_STAGES, select_stages
+from delivery_bot_bringup.stack import LOCALIZATION_MODES, node_parameters, OPTIONAL_STAGES, select_stages, VIZ_NODE
 
 STAGE_TIMEOUT = 30.0  # s
 
 
-def _node_action(node, params):
+def _node_action(node, params, viz=False):
     return Node(package=node.package, executable=node.executable, name=node.name, output='screen',
-                parameters=params, respawn=node.respawn, respawn_delay=1.0)
+                parameters=node_parameters(node, params, viz), respawn=node.respawn, respawn_delay=1.0)
 
 
-def _start_stage(stages, index, params):
+def _start_stage(stages, index, params, viz=False):
     """Actions for stage `index`: its nodes, plus a gate that starts the next stage once they're alive."""
     stage, nodes = stages[index]
     actions = [LogInfo(msg=f'Starting stage {stage}')]
-    actions += [_node_action(node, params) for node in nodes]
+    actions += [_node_action(node, params, viz) for node in nodes]
     if index + 1 == len(stages):
         return actions
 
@@ -37,7 +39,7 @@ def _start_stage(stages, index, params):
     def on_gate_exit(event, _context):
         if event.returncode != 0:
             return [EmitEvent(event=Shutdown(reason=f'stage {stage} did not come up'))]
-        return _start_stage(stages, index + 1, params)
+        return _start_stage(stages, index + 1, params, viz)
 
     actions += [gate, RegisterEventHandler(OnProcessExit(target_action=gate, on_exit=on_gate_exit))]
     return actions
@@ -60,7 +62,10 @@ def _stack(context):
     monitor = Node(package='delivery_bot_bringup', executable='health_monitor', name='health_monitor',
                    output='screen', parameters=[*params, {'expected_nodes': expected}], respawn=True,
                    respawn_delay=1.0)
-    return [monitor, *_start_stage(stages, 0, params)]
+    viz = LaunchConfiguration('viz').perform(context) == 'true'
+    # Not stage-gated and not expected by the health monitor: visualization is optional.
+    viz_actions = [_node_action(VIZ_NODE, params)] if viz else []
+    return [monitor, *viz_actions, *_start_stage(stages, 0, params, viz)]
 
 
 def generate_launch_description():
@@ -70,6 +75,8 @@ def generate_launch_description():
         DeclareLaunchArgument('map', default_value='', description='path of the static map'),
         DeclareLaunchArgument('localization', default_value='mcl', choices=list(LOCALIZATION_MODES),
                               description='ground_truth is for simulation runs only'),
+        DeclareLaunchArgument('viz', default_value='false', choices=['true', 'false'],
+                              description='debug markers (/viz/*) for RViz: viz node, planner and controller markers'),
     ]
     arguments += [DeclareLaunchArgument(stage, default_value='true', choices=['true', 'false'],
                                         description=f'start the {stage} stage') for stage in OPTIONAL_STAGES]

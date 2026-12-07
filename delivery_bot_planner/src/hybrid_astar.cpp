@@ -89,6 +89,14 @@ public:
 
   PlanResult run(const PlanLimits & limits)
   {
+    PlanResult result = search(limits);
+    result.tree = std::move(tree_);
+    return result;
+  }
+
+private:
+  PlanResult search(const PlanLimits & limits)
+  {
     PlanResult result;
     const double h0 = heuristic(start_);
     if (!std::isfinite(h0)) {
@@ -112,6 +120,9 @@ public:
       }
       visit.closed = true;
       ++expanded_;
+      if (limits.record_tree && node.parent >= 0) {
+        tree_.push_back({nodes_[static_cast<std::size_t>(node.parent)].pose, node.pose, node.direction});
+      }
       if (const auto stop = check_limits(limits)) {
         result.error = *stop;
         result.expanded = expanded_;
@@ -128,7 +139,6 @@ public:
     return result;
   }
 
-private:
   double heuristic(const dbg::Pose2 & pose) const
   {
     const Eigen::Vector2d centre = pose.transform(planner_.footprint_centre());
@@ -308,6 +318,7 @@ private:
   std::priority_queue<OpenEntry, std::vector<OpenEntry>, OpenOrder> open_;
   std::uint64_t order_{0};
   std::size_t expanded_{0};
+  std::vector<SearchEdge> tree_;  // only with PlanLimits::record_tree
 };
 
 }  // namespace

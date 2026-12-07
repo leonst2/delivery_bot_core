@@ -36,12 +36,21 @@ enum class PlanError : std::uint8_t {
   kCancelled = 255,
 };
 
+/// One expanded search node's incoming motion, for the debug visualization (delivery_bot_core#6).
+struct SearchEdge
+{
+  delivery_bot_geometry::Pose2 from;  // the parent's pose
+  delivery_bot_geometry::Pose2 to;    // the expanded node's pose
+  int direction{0};                   // +1 forward, -1 reverse
+};
+
 struct PlanResult
 {
   PlanError error{PlanError::kNoPath};
   delivery_bot_geometry::Path path;
-  double cost{0.0};         // in the planner's cost units (metres of driving plus penalties)
-  std::size_t expanded{0};  // search nodes expanded
+  double cost{0.0};              // in the planner's cost units (metres of driving plus penalties)
+  std::size_t expanded{0};       // search nodes expanded
+  std::vector<SearchEdge> tree;  // in expansion order; only filled with PlanLimits::record_tree
 };
 
 /// How a search may be stopped early. Both are optional.
@@ -50,6 +59,7 @@ struct PlanLimits
   std::optional<std::chrono::steady_clock::time_point> deadline;
   std::function<bool()> cancelled;
   std::function<void(std::size_t expanded)> progress;  // called now and then with the expansion count
+  bool record_tree{false};  // fill PlanResult::tree (debug visualization); doesn't change the search
 };
 
 class HybridAStar

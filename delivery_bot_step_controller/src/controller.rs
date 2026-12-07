@@ -169,6 +169,15 @@ impl StepController {
         &self.reference
     }
 
+    /// The closest point on the reference (the current progress) and the preview point `curvature_preview` ahead of
+    /// it, where the feed-forward curvature is taken. For the debug visualization (delivery_bot_core#6).
+    #[must_use]
+    pub fn tracking_points(&self) -> (Pose2, Pose2) {
+        let path = self.reference.path();
+        let preview = (self.progress + self.params.curvature_preview).min(path.length());
+        (path.pose_at(self.progress), path.pose_at(preview))
+    }
+
     #[must_use]
     pub fn report(&self) -> Report {
         Report {

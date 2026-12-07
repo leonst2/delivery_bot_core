@@ -7,6 +7,18 @@
   <maintainer email="leonstiffel@gmail.com">Leon Stiffel</maintainer>
   <license>Proprietary</license>
 
+  <exec_depend>builtin_interfaces</exec_depend>
+  <exec_depend>delivery_bot</exec_depend>
+  <exec_depend>delivery_bot_bringup</exec_depend>
+  <exec_depend>delivery_bot_interfaces</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>visualization_msgs</exec_depend>
+
+  <test_depend>delivery_bot_collision</test_depend>
+  <test_depend>delivery_bot_geometry</test_depend>
   <test_depend>python3-pytest</test_depend>
 
   <export>
