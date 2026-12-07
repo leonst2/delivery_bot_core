@@ -22,7 +22,8 @@ through that space.
 
 TF is evaluated at the cloud stamp, with interpolation and a configurable tolerance for the latest sample. Clouds
 without the required transforms are dropped with a warning rather than using a guessed sensor pose. The mapper
-uses planar x/y and yaw; it assumes a level robot.
+rejects clouds older than the last integrated cloud across both sensors, resetting this ordering when ROS time
+jumps backward or its time source changes. The mapper uses planar x/y and yaw; it assumes a level robot.
 
 ## Parameters
 

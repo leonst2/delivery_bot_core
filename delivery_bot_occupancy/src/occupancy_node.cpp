@@ -1,4 +1,5 @@
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -75,6 +76,11 @@ public:
       throw std::invalid_argument("invalid timer or TF tolerance");
     }
     tolerance_ns_ = static_cast<std::int64_t>(tolerance * 1e9);
+    rcl_jump_threshold_t jump_threshold{};
+    jump_threshold.min_backward.nanoseconds = -1;
+    jump_threshold.on_clock_change = true;
+    clock_jump_handler_ = get_clock()->create_jump_callback(
+      nullptr, [this](const rcl_time_jump_t &) { clock_reset_.store(true); }, jump_threshold);
     lidar_frame_ = declare_parameter("lidar_frame", std::string("lidar_link"));
     stereo_frame_ = declare_parameter("stereo_frame", std::string("stereo_left_camera_optical_frame"));
     tf_ = create_subscription<tf2_msgs::msg::TFMessage>(
@@ -197,6 +203,12 @@ private:
     Pose robot;
     Pose sensor;
     const auto stamp = nanos(cloud.header.stamp);
+    if (clock_reset_.exchange(false)) {
+      have_last_cloud_stamp_ = false;
+    }
+    if (have_last_cloud_stamp_ && stamp < nanos(last_stamp_)) {
+      return;
+    }
     if (
       !transforms_.lookup("map", "base_link", stamp, tolerance_ns_, robot) ||
       !transforms_.lookup("base_link", sensor_frame, stamp, tolerance_ns_, sensor)) {
@@ -229,6 +241,7 @@ private:
       global_->update({world_sensor.x, world_sensor.y}, hits_);
     }
     last_stamp_ = cloud.header.stamp;
+    have_last_cloud_stamp_ = true;
     last_update_ = std::chrono::steady_clock::now();
     updated_ = true;
   }
@@ -327,6 +340,9 @@ private:
   bool stereo_enabled_ = false;
   bool received_cloud_ = false;
   bool updated_ = false;
+  bool have_last_cloud_stamp_ = false;
+  std::atomic<bool> clock_reset_{false};
+  rclcpp::JumpHandler::SharedPtr clock_jump_handler_;
   builtin_interfaces::msg::Time last_stamp_;
   std::chrono::steady_clock::time_point last_update_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_;
