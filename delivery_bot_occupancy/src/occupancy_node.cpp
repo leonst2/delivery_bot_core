@@ -95,11 +95,19 @@ public:
     timer_ = create_wall_timer(std::chrono::duration<double>(heartbeat_period), [this] { heartbeat(); });
     publish_timer_ = create_wall_timer(std::chrono::duration<double>(publish_period), [this] { publish(); });
     if (global_) {
-      global_publish_timer_ = create_wall_timer(std::chrono::duration<double>(global_publish_period), [this] {
-        if (updated_) {
-          global_publisher_->publish(message(*global_));
-        }
-      });
+      global_publish_timer_ = create_wall_timer(
+        std::chrono::duration<double>(global_publish_period),
+        [this, cached_update = std::chrono::steady_clock::time_point{},
+         snapshot = nav_msgs::msg::OccupancyGrid{}]() mutable {
+          if (!updated_ || global_publisher_->get_subscription_count() == 0) {
+            return;
+          }
+          if (snapshot.data.empty() || cached_update != last_update_) {
+            snapshot = message(*global_);
+            cached_update = last_update_;
+          }
+          global_publisher_->publish(snapshot);
+        });
     }
   }
 
