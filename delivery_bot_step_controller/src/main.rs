@@ -4,7 +4,8 @@
 //! a control timer on the node clock (sim time in the simulation) feeds it the robot pose from `/tf`, the odometry
 //! from `/odom`, and publishes its commands on `/drive_cmd_raw`, which the safety supervisor (#20) forwards to
 //! `/drive_cmd`. Commands are published only while a step runs, including its stop phase, so the controller never
-//! fights another command source between steps.
+//! fights another command source between steps. With `viz: true` it also draws the running step on `/viz/step`
+//! (delivery_bot_core#6): the step's path, the closest point and the preview point.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -17,9 +18,11 @@ use ros_env::delivery_bot_interfaces::action::{
     ExecuteStep, ExecuteStep_Feedback, ExecuteStep_Goal, ExecuteStep_Result,
 };
 use ros_env::delivery_bot_interfaces::msg::{AckermannCommand, Heartbeat};
-use ros_env::geometry_msgs::msg::Pose;
+use ros_env::geometry_msgs::msg::{Point, Pose};
 use ros_env::nav_msgs::msg::Odometry;
+use ros_env::std_msgs::msg::ColorRGBA;
 use ros_env::tf2_msgs::msg::TFMessage;
+use ros_env::visualization_msgs::msg::{Marker, MarkerArray};
 
 use delivery_bot_geometry::{yaw_from_quaternion, Pose2, TfBuffer};
 use delivery_bot_step_controller::{Inputs, Outcome, Params, Phase, Report, StepController};
@@ -287,8 +290,109 @@ async fn execute(
     }
 }
 
+/// Spacing of the drawn step path.
+const VIZ_SPACING: f64 = 0.05;
+
+fn colour(r: f32, g: f32, b: f32, a: f32) -> ColorRGBA {
+    ColorRGBA { r, g, b, a }
+}
+
+fn marker(frame: &str, stamp: i64, id: i32, type_: i32, rgba: ColorRGBA, scale: f64) -> Marker {
+    let mut m = Marker {
+        ns: "step".to_owned(),
+        id,
+        type_,
+        action: Marker::ADD,
+        color: rgba,
+        ..Default::default()
+    };
+    m.header.frame_id = frame.to_owned();
+    m.header.stamp = to_stamp(stamp);
+    m.pose.orientation.w = 1.0;
+    m.scale.x = scale;
+    m.scale.y = scale;
+    m.scale.z = scale;
+    m
+}
+
+fn point(pose: &Pose2, z: f64) -> Point {
+    Point {
+        x: pose.x,
+        y: pose.y,
+        z,
+    }
+}
+
+/// `/viz/step`: the whole goal path (thin), the part this step drives (thick), the closest and the preview point.
+/// `None` for the controller clears the markers (the step has ended).
+fn step_markers(frame: &str, stamp: i64, controller: Option<&StepController>) -> MarkerArray {
+    let mut clear = Marker {
+        action: Marker::DELETEALL,
+        ..Default::default()
+    };
+    clear.header.frame_id = frame.to_owned();
+    clear.header.stamp = to_stamp(stamp);
+    let mut markers = vec![clear];
+    let Some(controller) = controller else {
+        return MarkerArray { markers };
+    };
+    let path = controller.reference().path();
+    let target = controller.report().target;
+    let samples = |end: f64| -> Vec<Point> {
+        let count = (end / VIZ_SPACING).ceil().max(1.0) as usize;
+        (0..=count)
+            .map(|i| point(&path.pose_at(end * i as f64 / count as f64), 0.05))
+            .collect()
+    };
+    let mut whole = marker(
+        frame,
+        stamp,
+        0,
+        Marker::LINE_STRIP,
+        colour(1.0, 1.0, 1.0, 0.4),
+        0.02,
+    );
+    whole.points = samples(path.length());
+    let mut step = marker(
+        frame,
+        stamp,
+        1,
+        Marker::LINE_STRIP,
+        colour(0.2, 1.0, 0.4, 1.0),
+        0.05,
+    );
+    step.points = samples(target);
+    let (closest, preview) = controller.tracking_points();
+    let mut closest_marker = marker(
+        frame,
+        stamp,
+        2,
+        Marker::SPHERE,
+        colour(1.0, 1.0, 0.0, 1.0),
+        0.08,
+    );
+    closest_marker.pose.position = point(&closest, 0.05);
+    let mut preview_marker = marker(
+        frame,
+        stamp,
+        3,
+        Marker::SPHERE,
+        colour(1.0, 0.3, 0.8, 1.0),
+        0.08,
+    );
+    preview_marker.pose.position = point(&preview, 0.05);
+    markers.extend([whole, step, closest_marker, preview_marker]);
+    MarkerArray { markers }
+}
+
 /// One control cycle at sim time `now` (ns).
-fn control(node: &Node, state: &Mutex<State>, publisher: &Publisher<AckermannCommand>, now: i64) {
+fn control(
+    node: &Node,
+    state: &Mutex<State>,
+    publisher: &Publisher<AckermannCommand>,
+    viz: Option<&Publisher<MarkerArray>>,
+    now: i64,
+) {
     let mut st = lock(state);
     let Some(frame) = st.active.as_ref().map(|a| a.frame.clone()) else {
         return;
@@ -306,6 +410,11 @@ fn control(node: &Node, state: &Mutex<State>, publisher: &Publisher<AckermannCom
     active.last_tick = Some(now);
     let command = active.controller.update(&inputs, dt);
     let report = active.controller.report();
+    if let Some(viz) = viz {
+        let done = matches!(report.phase, Phase::Done(_));
+        let markers = step_markers(&frame, now, (!done).then_some(&active.controller));
+        viz.publish(&markers).ok();
+    }
 
     let mut msg = AckermannCommand {
         speed: command.speed as f32,
@@ -411,12 +520,31 @@ fn main() -> Result<()> {
         })?;
 
     let publisher = node.create_publisher::<AckermannCommand>("/drive_cmd_raw".keep_last(10))?;
+    // Debug markers only with viz: true (stack.launch.py viz:=true); off on the robot to save bandwidth.
+    let viz: bool = node
+        .declare_parameter("viz")
+        .default(false)
+        .mandatory()?
+        .get();
+    let viz_publisher = if viz {
+        Some(node.create_publisher::<MarkerArray>("/viz/step".keep_last(10))?)
+    } else {
+        None
+    };
     let s = Arc::clone(&state);
     let control_node = node.clone();
     // Node clock: follows /clock in the simulation, so the loop pauses with it and dt is sim time.
     let _control = node.create_timer_repeating(
         Duration::from_secs_f64(1.0 / control_rate).node_time(),
-        move |time: Time| control(&control_node, &s, &publisher, time.nsec),
+        move |time: Time| {
+            control(
+                &control_node,
+                &s,
+                &publisher,
+                viz_publisher.as_ref(),
+                time.nsec,
+            );
+        },
     )?;
 
     let s = Arc::clone(&state);
@@ -467,6 +595,32 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use ros_env::geometry_msgs::msg::Quaternion;
+
+    #[test]
+    fn step_markers_draw_the_step_or_clear() {
+        let cleared = step_markers("map", 5, None);
+        assert_eq!(cleared.markers.len(), 1);
+        assert_eq!(cleared.markers[0].action, Marker::DELETEALL);
+        let poses: Vec<Pose2> = (0..=20)
+            .map(|i| Pose2::new(0.05 * f64::from(i), 0.0, 0.0))
+            .collect();
+        let controller = StepController::new(&Params::default(), &poses, 0.5, 0.0, 0.0).unwrap();
+        let drawn = step_markers("map", 5, Some(&controller));
+        let types: Vec<i32> = drawn.markers.iter().map(|m| m.type_).collect();
+        assert_eq!(
+            types[1..],
+            [
+                Marker::LINE_STRIP,
+                Marker::LINE_STRIP,
+                Marker::SPHERE,
+                Marker::SPHERE
+            ]
+        );
+        assert_eq!(drawn.markers[1].header.frame_id, "map");
+        // The whole path is 1 m, the step 0.5 m.
+        assert!((drawn.markers[1].points.last().unwrap().x - 1.0).abs() < 1e-9);
+        assert!((drawn.markers[2].points.last().unwrap().x - 0.5).abs() < 1e-9);
+    }
 
     #[test]
     fn stamps_convert_both_ways() {
