@@ -122,8 +122,10 @@ private:
   {
     last_scan_ = std::chrono::steady_clock::now();
     received_ = true;
-    if (!(scan.angle_increment > 0.0F) || scan.ranges.empty()) {
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Ignoring a scan without beams");
+    if (!std::isfinite(scan.angle_min) || !std::isfinite(scan.angle_increment) ||
+      !(scan.angle_increment > 0.0F) || scan.ranges.empty())
+    {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Ignoring a scan with invalid angular geometry or no beams");
       return;
     }
     if (scan.header.frame_id != "lidar_link") {
