@@ -61,7 +61,8 @@ def _read_pgm(path):
         if position >= len(data) or data[position] not in b' \t\r\n\v\f':
             raise ValueError('missing PGM raster separator')
         # A binary pixel may itself be whitespace or '#'; do not skip past the single separator.
-        if data[position:position + 2] == b'\r\n':
+        if (data[position:position + 2] == b'\r\n'
+                and len(data) - position - 2 == width * height):
             position += 2
         else:
             position += 1
