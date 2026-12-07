@@ -120,7 +120,6 @@ private:
 
   void on_scan(const LaserScan & scan)
   {
-    last_scan_ = std::chrono::steady_clock::now();
     received_ = true;
     if (!std::isfinite(scan.angle_min) || !std::isfinite(scan.angle_increment) ||
       !(scan.angle_increment > 0.0F) || scan.ranges.empty())
@@ -133,6 +132,7 @@ private:
         scan.header.frame_id.c_str());
       return;
     }
+    last_scan_ = std::chrono::steady_clock::now();
 
     const ScanGeometry geometry{scan.angle_min, scan.angle_increment, scan.range_min, scan.range_max};
     if (!tf_found_) {
