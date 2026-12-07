@@ -49,4 +49,5 @@ colcon test-result --verbose
 Tests generate synthetic synchronized images with known integer and subpixel shifts, occlusions and textureless
 regions; they exercise the ROS node with mock camera infos and TF. They measure median depth error, gross outliers
 (relative error over 20%), voxel uniqueness and 640×480 processing time. Synthetic results do not replace a live
-evaluation against Unity's optional `/stereo/left/depth_gt`.
+evaluation against Unity's optional `/stereo/left/depth_gt`. The 200 ms timing limit is asserted locally, but only
+reported in CI, where shared runners and concurrent tests make wall-clock timings unreliable.
