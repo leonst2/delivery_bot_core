@@ -133,7 +133,9 @@ void ScanFilter::median_stage(const ScanGeometry & geometry, const std::vector<f
       continue;
     }
     int used = 0;
-    for (int offset = -half; offset <= half; ++offset) {
+    const int first_offset = circular ? -std::min(half, count / 2) : -half;
+    const int last_offset = circular ? std::min(half, (count - 1) / 2) : half;
+    for (int offset = first_offset; offset <= last_offset; ++offset) {
       const int j = neighbour(i, offset, count, circular);
       if (j >= 0 && alive_[static_cast<std::size_t>(j)] != 0) {
         // Insertion sort: the window is a handful of beams.
