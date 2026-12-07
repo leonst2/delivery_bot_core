@@ -1,18 +1,37 @@
 cmake_minimum_required(VERSION 3.8)
 project(delivery_bot_stereo)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  add_compile_options(-Wall -Wextra -Wpedantic)
+  add_compile_options(-Wall -Wextra -Wpedantic -ffp-contract=off)
 endif()
 
 find_package(ament_cmake REQUIRED)
+find_package(Eigen3 REQUIRED)
 find_package(delivery_bot_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(tf2_msgs REQUIRED)
 
+add_library(stereo_core src/stereo.cpp)
+target_compile_features(stereo_core PUBLIC cxx_std_17)
+target_include_directories(stereo_core PUBLIC include)
+target_link_libraries(stereo_core PUBLIC Eigen3::Eigen)
+add_library(stereo_ros src/stereo_ros.cpp)
+target_link_libraries(stereo_ros PUBLIC stereo_core rclcpp::rclcpp ${delivery_bot_interfaces_TARGETS}
+  ${sensor_msgs_TARGETS} ${tf2_msgs_TARGETS})
 add_executable(stereo src/stereo_node.cpp)
-target_compile_features(stereo PRIVATE cxx_std_17)
-target_link_libraries(stereo rclcpp::rclcpp ${delivery_bot_interfaces_TARGETS})
-
+target_link_libraries(stereo stereo_ros)
 install(TARGETS stereo DESTINATION lib/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_stereo test/test_stereo.cpp)
+  target_link_libraries(test_stereo stereo_core)
+  ament_add_gtest(test_stereo_node test/test_stereo_node.cpp TIMEOUT 120)
+  target_link_libraries(test_stereo_node stereo_ros)
+endif()
 
 ament_package()
