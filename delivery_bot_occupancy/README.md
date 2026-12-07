@@ -10,8 +10,8 @@ Occupancy-grid mapping from the scans and the stereo points.
 
 `occupancy` consumes `/perception/points` in `base_link`, optionally `/stereo/points`, and the timestamped TF chain
 from `map` to `base_link` plus the sensor mounting TFs. It publishes the rolling `/occupancy/local` grid in `map`;
-`mapping:=full` also maintains and publishes `/occupancy/global`. A heartbeat reports WARN until usable input arrives
-and if input subsequently stops.
+`mapping:=full` also maintains and publishes `/occupancy/global`. The heartbeat reports OK while waiting for the
+first cloud, WARN if received clouds cannot be used or updates subsequently stop, and OK while mapping.
 
 The local grid uses ring-buffer indexing. Rays clear cells up to each hit and mark the endpoint occupied; a point
 past `max_range` only clears to that range. Hit and miss log odds are applied at most once per cell per cloud, with

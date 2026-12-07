@@ -53,6 +53,21 @@ def test_full_mapping_and_save(tmp_path):
         future = client.call_async(Trigger.Request())
         spin_until(node, future.done)
         assert not future.result().success
+        spin_until(node, lambda: any(heartbeat.node == 'occupancy' and heartbeat.status == Heartbeat.OK
+                                     and heartbeat.detail == 'Waiting for point clouds and transforms'
+                                     for heartbeat in heartbeats))
+        cloud = PointCloud2()
+        cloud.header.frame_id = 'base_link'
+        cloud.height = 1
+        cloud.width = 1
+        cloud.fields = [PointField(name=name, offset=offset, datatype=PointField.FLOAT32, count=1)
+                        for name, offset in [('x', 0), ('y', 4), ('z', 8)]]
+        cloud.point_step = 12
+        cloud.row_step = 12
+        cloud.data = struct.pack('<fff', 2.5, 0.5, 0.0)
+        cloud_pub.publish(cloud)
+        spin_until(node, lambda: any(heartbeat.node == 'occupancy' and heartbeat.status == Heartbeat.WARN
+                                     for heartbeat in heartbeats))
         transforms = []
         for parent, child in [('map', 'base_link'), ('base_link', 'lidar_link'),
                               ('base_link', 'stereo_left_camera_optical_frame')]:
@@ -64,25 +79,20 @@ def test_full_mapping_and_save(tmp_path):
         tf_pub.publish(TFMessage(transforms=transforms))
         spin_until(node, lambda: tf_pub.get_subscription_count() > 0)
         time.sleep(0.3)
-        cloud = PointCloud2()
-        cloud.header.frame_id = 'base_link'
-        cloud.height = 1
-        cloud.width = 1
-        cloud.fields = [PointField(name=name, offset=offset, datatype=PointField.FLOAT32, count=1)
-                        for name, offset in [('x', 0), ('y', 4), ('z', 8)]]
-        cloud.point_step = 12
-        cloud.row_step = 12
-        cloud.data = struct.pack('<fff', 2.5, 0.5, 0.0)
         cloud_pub.publish(cloud)
         spin_until(node, lambda: bool(local) and bool(global_maps))
         grid = local[-1]
         index = (0 - round(grid.info.origin.position.y)) * grid.info.width + (2 - round(grid.info.origin.position.x))
         assert grid.data[index] > 50
         spin_until(node, lambda: any(heartbeat.node == 'occupancy' and heartbeat.status == Heartbeat.OK
+                                     and heartbeat.detail == 'Mapping point clouds'
                                      for heartbeat in heartbeats))
         cloud.data = struct.pack('<fff', -2.5, 0.5, 0.0)
         stereo_pub.publish(cloud)
         spin_until(node, lambda: any(m.data[10 * 20 + 7] > 50 for m in global_maps))
+        heartbeats.clear()
+        spin_until(node, lambda: any(heartbeat.node == 'occupancy' and heartbeat.status == Heartbeat.WARN
+                                     for heartbeat in heartbeats))
         future = client.call_async(Trigger.Request())
         spin_until(node, future.done)
         assert future.result().success, future.result().message

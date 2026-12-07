@@ -180,6 +180,7 @@ private:
   // NOLINTNEXTLINE(readability-function-cognitive-complexity)
   void receive_cloud(const PointCloud2 & cloud, const std::string & sensor_frame)
   {
+    received_cloud_ = true;
     if (cloud.header.frame_id != "base_link") {
       RCLCPP_WARN_THROTTLE(
         get_logger(), *get_clock(), 5000, "Cloud must be in base_link, got '%s'", cloud.header.frame_id.c_str());
@@ -252,9 +253,10 @@ private:
     Heartbeat msg;
     msg.header.stamp = now();
     msg.node = get_name();
-    const bool stale = !updated_ || std::chrono::steady_clock::now() - last_update_ > std::chrono::seconds(2);
+    const bool stale =
+      received_cloud_ && (!updated_ || std::chrono::steady_clock::now() - last_update_ > std::chrono::seconds(2));
     msg.status = stale ? Heartbeat::WARN : Heartbeat::OK;
-    msg.detail = stale ? "Waiting for point clouds and transforms" : "Mapping point clouds";
+    msg.detail = !updated_ || stale ? "Waiting for point clouds and transforms" : "Mapping point clouds";
     heartbeat_->publish(msg);
   }
 
@@ -315,6 +317,7 @@ private:
   std::string save_path_;
   std::int64_t tolerance_ns_ = 0;
   bool stereo_enabled_ = false;
+  bool received_cloud_ = false;
   bool updated_ = false;
   builtin_interfaces::msg::Time last_stamp_;
   std::chrono::steady_clock::time_point last_update_;
