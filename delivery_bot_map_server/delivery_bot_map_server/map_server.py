@@ -41,6 +41,8 @@ class MapServer(Node):
         message.header.frame_id = 'map'
         message.header.stamp = self.get_clock().now().to_msg()
         message.info.map_load_time = message.header.stamp
+        if grid.resolution > 3.402823466e38:
+            raise ValueError('resolution exceeds the OccupancyGrid float32 range')
         message.info.resolution = grid.resolution
         message.info.height, message.info.width = grid.cells.shape
         message.info.origin.position.x = grid.origin[0]
