@@ -172,8 +172,11 @@ void ScanFilter::isolation_stage(const ScanGeometry & geometry, const std::vecto
     }
     const double ri = static_cast<double>(ranges[static_cast<std::size_t>(i)]);
     int supporters = 0;
-    for (int offset = -params_.isolation_window;
-      offset <= params_.isolation_window && supporters < params_.isolation_min_neighbors; ++offset)
+    const int first_offset = circular ? -std::min(params_.isolation_window, count / 2) : -params_.isolation_window;
+    const int last_offset =
+      circular ? std::min(params_.isolation_window, (count - 1) / 2) : params_.isolation_window;
+    for (int offset = first_offset;
+      offset <= last_offset && supporters < params_.isolation_min_neighbors; ++offset)
     {
       const int j = offset == 0 ? -1 : neighbour(i, offset, count, circular);
       if (j < 0 || alive_[static_cast<std::size_t>(j)] == 0) {
