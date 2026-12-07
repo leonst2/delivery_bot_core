@@ -141,12 +141,18 @@ void Grid::ray(Point start, Point end, bool hit)
     !clip(ry, max_y - start.y)) {
     return;
   }
-  const Point clipped_start{start.x + first * rx, start.y + first * ry};
-  const Point clipped_end{start.x + last * rx, start.y + last * ry};
-  int x = static_cast<int>(std::floor(clipped_start.x / params_.resolution));
-  int y = static_cast<int>(std::floor(clipped_start.y / params_.resolution));
-  const int x_end = static_cast<int>(std::floor(clipped_end.x / params_.resolution));
-  const int y_end = static_cast<int>(std::floor(clipped_end.y / params_.resolution));
+  const Point clipped_start = first == 0.0 ? start : Point{start.x + first * rx, start.y + first * ry};
+  const Point clipped_end = last == 1.0 ? end : Point{start.x + last * rx, start.y + last * ry};
+  const auto cell_at = [this](double coordinate, int origin, int extent) {
+    return static_cast<int>(std::clamp(
+      std::floor(coordinate / params_.resolution), static_cast<double>(origin),
+      static_cast<double>(origin + extent - 1)));
+  };
+  int x = cell_at(clipped_start.x, origin_x_, params_.width);
+  int y = cell_at(clipped_start.y, origin_y_, params_.height);
+  const int x_end = cell_at(clipped_end.x, origin_x_, params_.width);
+  const int y_end = cell_at(clipped_end.y, origin_y_, params_.height);
+  hit = hit && end.x >= min_x && end.x <= max_x && end.y >= min_y && end.y <= max_y;
   const int step_x = x < x_end ? 1 : -1;
   const int step_y = y < y_end ? 1 : -1;
   const int delta_x = std::abs(x_end - x);
