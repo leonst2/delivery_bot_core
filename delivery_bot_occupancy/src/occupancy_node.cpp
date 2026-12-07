@@ -3,14 +3,18 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <iomanip>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include <unistd.h>
 
 #include <delivery_bot_interfaces/msg/heartbeat.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
@@ -292,16 +296,23 @@ private:
     }
     const auto cells = global_->cells();
     const auto & p = global_->params();
-    const std::string pgm_path = save_path_ + ".pgm";
     const std::string yaml_path = save_path_ + ".yaml";
-    std::ofstream pgm(pgm_path, std::ios::binary);
+    std::string pgm_path = save_path_ + ".XXXXXX.pgm";
+    const int pgm_fd = mkstemps(pgm_path.data(), 4);
+    if (pgm_fd < 0) {
+      response.message = "Cannot create image for " + yaml_path;
+      return;
+    }
+    FILE * pgm = fdopen(pgm_fd, "wb");
     if (!pgm) {
+      close(pgm_fd);
+      std::remove(pgm_path.c_str());
       response.message = "Cannot open " + pgm_path;
       return;
     }
-    pgm << "P5\n" << p.width << ' ' << p.height << "\n255\n";
-    for (int y = p.height - 1; y >= 0; --y) {
-      for (int x = 0; x < p.width; ++x) {
+    bool pgm_ok = std::fprintf(pgm, "P5\n%d %d\n255\n", p.width, p.height) >= 0;
+    for (int y = p.height - 1; y >= 0 && pgm_ok; --y) {
+      for (int x = 0; x < p.width && pgm_ok; ++x) {
         const auto value = cells[static_cast<std::size_t>(y) * p.width + x];
         unsigned char pixel = 254;
         if (value < 0) {
@@ -309,22 +320,48 @@ private:
         } else if (value > 50) {
           pixel = 0;
         }
-        pgm.put(static_cast<char>(pixel));
+        if (std::fputc(pixel, pgm) == EOF) {
+          pgm_ok = false;
+        }
       }
     }
-    pgm.close();
-    if (!pgm) {
+    if (std::fclose(pgm) != 0) {
+      pgm_ok = false;
+    }
+    if (!pgm_ok) {
+      std::remove(pgm_path.c_str());
       response.message = "Failed writing " + pgm_path;
       return;
     }
-    std::ofstream yaml(yaml_path);
+    std::string yaml_temp = yaml_path + ".XXXXXX";
+    const int yaml_fd = mkstemp(yaml_temp.data());
+    if (yaml_fd < 0) {
+      std::remove(pgm_path.c_str());
+      response.message = "Cannot create temporary file for " + yaml_path;
+      return;
+    }
+    FILE * yaml = fdopen(yaml_fd, "w");
+    if (!yaml) {
+      close(yaml_fd);
+      std::remove(yaml_temp.c_str());
+      std::remove(pgm_path.c_str());
+      response.message = "Cannot open temporary file for " + yaml_path;
+      return;
+    }
     const auto separator = pgm_path.find_last_of("/\\");
     const auto filename = separator == std::string::npos ? pgm_path : pgm_path.substr(separator + 1);
-    yaml << "image: " << std::quoted(filename) << "\nresolution: " << std::setprecision(17) << p.resolution
-         << "\norigin: [" << global_->origin_x() * p.resolution << ", " << global_->origin_y() * p.resolution
-         << ", 0.0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.1\n";
-    yaml.close();
-    if (!yaml) {
+    std::ostringstream metadata;
+    metadata << "image: " << std::quoted(filename) << "\nresolution: " << std::setprecision(17) << p.resolution
+             << "\norigin: [" << global_->origin_x() * p.resolution << ", " << global_->origin_y() * p.resolution
+             << ", 0.0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.1\n";
+    const auto text = metadata.str();
+    bool yaml_ok = std::fwrite(text.data(), 1, text.size(), yaml) == text.size();
+    if (std::fclose(yaml) != 0) {
+      yaml_ok = false;
+    }
+    if (!yaml_ok || std::rename(yaml_temp.c_str(), yaml_path.c_str()) != 0) {
+      std::remove(yaml_temp.c_str());
+      std::remove(pgm_path.c_str());
       response.message = "Failed writing " + yaml_path;
       return;
     }

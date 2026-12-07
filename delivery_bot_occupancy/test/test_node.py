@@ -1,5 +1,7 @@
 import os
 from pathlib import Path
+import resource
+import signal
 import struct
 import subprocess
 import time
@@ -35,7 +37,9 @@ def test_full_mapping_and_save(tmp_path, monkeypatch):
             '-p', 'global_width:=20', '-p', 'global_height:=20', '-p', 'stereo_enabled:=true',
             '-p', 'global_origin_x_cells:=-10',
             '-p', 'global_origin_y_cells:=-10', '-p', f'save_path:={save_path}']
-    process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    process = subprocess.Popen(
+        args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        preexec_fn=lambda: signal.signal(signal.SIGXFSZ, signal.SIG_IGN))
     rclpy.init()
     node = rclpy.create_node('occupancy_test')
     local, global_maps, heartbeats = [], [], []
@@ -100,11 +104,49 @@ def test_full_mapping_and_save(tmp_path, monkeypatch):
         future = client.call_async(Trigger.Request())
         spin_until(node, future.done)
         assert future.result().success, future.result().message
-        metadata = yaml.safe_load(Path(f'{save_path}.yaml').read_text(encoding='utf-8'))
+        yaml_path = Path(f'{save_path}.yaml')
+        original_yaml = yaml_path.read_bytes()
+        metadata = yaml.safe_load(original_yaml)
         assert metadata['origin'] == [-10, -10, 0.0]
-        data = Path(f'{save_path}.pgm').read_bytes()
+        image_path = yaml_path.parent / metadata['image']
+        data = image_path.read_bytes()
         raster = data.split(b'\n', 3)[3]
         assert raster[(19 - 10) * 20 + 12] == 0
+
+        # A failed image write must leave the published snapshot untouched.
+        original_files = set(tmp_path.iterdir())
+        limits = resource.prlimit(process.pid, resource.RLIMIT_FSIZE)
+        try:
+            resource.prlimit(process.pid, resource.RLIMIT_FSIZE, (128, limits[1]))
+            future = client.call_async(Trigger.Request())
+            spin_until(node, future.done)
+            assert not future.result().success
+        finally:
+            resource.prlimit(process.pid, resource.RLIMIT_FSIZE, limits)
+        assert yaml_path.read_bytes() == original_yaml
+        assert image_path.read_bytes() == data
+        assert set(tmp_path.iterdir()) == original_files
+
+        future = client.call_async(Trigger.Request())
+        spin_until(node, future.done)
+        assert future.result().success, future.result().message
+        new_metadata = yaml.safe_load(yaml_path.read_bytes())
+        assert new_metadata['image'] != metadata['image']
+        assert (yaml_path.parent / new_metadata['image']).read_bytes() == data
+        assert image_path.read_bytes() == data
+
+        # A failed metadata replacement must remove the unpublished snapshot.
+        saved_yaml = yaml_path.read_bytes()
+        yaml_path.unlink()
+        yaml_path.mkdir()
+        original_files = set(tmp_path.iterdir())
+        future = client.call_async(Trigger.Request())
+        spin_until(node, future.done)
+        assert not future.result().success
+        assert yaml_path.is_dir()
+        assert set(tmp_path.iterdir()) == original_files
+        yaml_path.rmdir()
+        yaml_path.write_bytes(saved_yaml)
         spin_until(node, lambda: clearing_pub.get_subscription_count() > 0)
         cloud.data = struct.pack('<fff', 8.5, 0.5, 0.0)
         for _ in range(3):

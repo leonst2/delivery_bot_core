@@ -45,8 +45,10 @@ jumps backward or its time source changes. The mapper uses planar x/y and yaw; i
 | `save_path` | `occupancy_map` | output file prefix, read at startup |
 
 The default global geometry matches the bundled 100 m city map. In full mode the `std_srvs/Trigger` service
-`/occupancy/save_map` writes `<save_path>.pgm` and `<save_path>.yaml`: 0 occupied, 254 free, 205 unknown, P5 rows
-from highest to lowest y. Unknown regions stay unknown, so a city comparison requires sufficient coverage.
+`/occupancy/save_map` writes a uniquely named `<save_path>.<id>.pgm` for each snapshot, then atomically replaces
+`<save_path>.yaml` to reference the new image. Previous images are retained. The P5 image uses 0 for occupied,
+254 for free and 205 for unknown, with rows from highest to lowest y. Unknown regions stay unknown, so a city
+comparison requires sufficient coverage.
 
 ## Running and testing
 
