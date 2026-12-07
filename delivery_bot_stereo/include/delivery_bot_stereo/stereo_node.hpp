@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -45,7 +46,7 @@ private:
   std::array<std::vector<Pixel>, 2> maps_;
   std::array<std::vector<std::uint8_t>, 2> valid_;
   std::array<std::string, 2> frames_;
-  std::map<std::int64_t, std::array<sensor_msgs::msg::Image::ConstSharedPtr, 2>> pending_;
+  std::deque<std::pair<std::int64_t, std::array<sensor_msgs::msg::Image::ConstSharedPtr, 2>>> pending_;
   std::map<std::string, std::pair<std::string, Eigen::Isometry3d>> transforms_;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr disparity_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_pub_;

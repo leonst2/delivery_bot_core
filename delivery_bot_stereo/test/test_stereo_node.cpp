@@ -185,4 +185,39 @@ TEST_F(StereoNodeTest, MissingTransformDoesNotPublishMisframedCloud)
   EXPECT_EQ(heartbeats_.back().status, Heartbeat::WARN);
 }
 
+TEST_F(StereoNodeTest, PairsAfterTimestampRewindWithFullPendingQueue)
+{
+  calibration();
+  auto pair = images(100, 100);
+  for (int stamp = 100; stamp < 108; ++stamp) {
+    pair[0].header.stamp.sec = stamp;
+    image_[0]->publish(pair[0]);
+    spin(std::chrono::milliseconds(30));
+  }
+
+  pair[0].header.stamp.sec = 0;
+  pair[1].header.stamp.sec = 0;
+  image_[0]->publish(pair[0]);
+  spin(std::chrono::milliseconds(100));
+  image_[1]->publish(pair[1]);
+  spin(std::chrono::milliseconds(500));
+  ASSERT_EQ(disparities_.size(), 1U);
+  ASSERT_EQ(clouds_.size(), 1U);
+  EXPECT_EQ(disparities_[0].header.stamp.sec, 0);
+  EXPECT_EQ(clouds_[0].header.stamp.sec, 0);
+
+  pair[1].header.stamp.sec = 100;
+  image_[1]->publish(pair[1]);
+  spin(std::chrono::milliseconds(100));
+  EXPECT_EQ(disparities_.size(), 1U);
+
+  pair[1].header.stamp.sec = 101;
+  image_[1]->publish(pair[1]);
+  spin(std::chrono::milliseconds(500));
+  ASSERT_EQ(disparities_.size(), 2U);
+  ASSERT_EQ(clouds_.size(), 2U);
+  EXPECT_EQ(disparities_[1].header.stamp.sec, 101);
+  EXPECT_EQ(clouds_[1].header.stamp.sec, 101);
+}
+
 }  // namespace

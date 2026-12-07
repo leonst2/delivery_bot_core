@@ -1,9 +1,11 @@
 #include "delivery_bot_stereo/stereo_node.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <exception>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 
@@ -139,16 +141,22 @@ std::optional<Eigen::Isometry3d> StereoNode::lookup(const std::string & frame) c
 void StereoNode::on_image(int side, sensor_msgs::msg::Image::ConstSharedPtr image)
 {
   const auto stamp = rclcpp::Time(image->header.stamp).nanoseconds();
-  auto & pair = pending_[stamp];
+  auto it =
+    std::find_if(pending_.begin(), pending_.end(), [stamp](const auto & entry) { return entry.first == stamp; });
+  if (it == pending_.end()) {
+    pending_.emplace_back(stamp, std::array<sensor_msgs::msg::Image::ConstSharedPtr, 2>{});
+    it = std::prev(pending_.end());
+  }
+  auto & pair = it->second;
   pair[side] = image;
   if (pair[0] && pair[1]) {
     auto left = pair[0];
     auto right = pair[1];
-    pending_.erase(stamp);
+    pending_.erase(it);
     process(*left, *right);
   }
   while (pending_.size() > 8) {
-    pending_.erase(pending_.begin());
+    pending_.pop_front();
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Dropping unpaired stereo image");
   }
 }
