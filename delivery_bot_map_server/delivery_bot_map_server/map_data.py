@@ -119,9 +119,7 @@ def load_map(path):
     if not (math.isfinite(free) and math.isfinite(occupied) and 0 <= free < occupied <= 1):
         raise ValueError('thresholds must satisfy 0 <= free_thresh < occupied_thresh <= 1')
     pixels = _read_pgm(path.parent / image)
-    probability = pixels.astype(np.float32) / 255.0
-    if not negate:
-        probability = 1.0 - probability
+    probability = (pixels if negate else 255 - pixels).astype(np.float64) / 255.0
     cells = np.full(pixels.shape, -1, dtype=np.int8)
     cells[probability < free] = 0
     cells[probability > occupied] = 100
