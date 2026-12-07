@@ -281,7 +281,7 @@ Visualization Manager:
     Enabled: true
     Value: true
     Covariance:
-      Value: true
+      Value: false
       Position:
         Value: true
         Alpha: 0.3
@@ -486,6 +486,18 @@ Visualization Manager:
       History Policy: Keep Last
       Reliability Policy: Reliable
       Value: /viz/collisions
+  - Class: rviz_default_plugins/MarkerArray
+    Name: /viz/pose_covariance
+    Enabled: true
+    Value: true
+    Namespaces: {}
+    Topic:
+      Depth: 10
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /viz/pose_covariance
   - Class: rviz_default_plugins/Image
     Name: /stereo/left/image_raw
     Enabled: false

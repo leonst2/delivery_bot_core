@@ -7,7 +7,7 @@ the previous one completely (a track that disappeared doesn't linger). Marker id
 
 import math
 
-from builtin_interfaces.msg import Duration
+from builtin_interfaces.msg import Duration, Time
 from geometry_msgs.msg import Point, Pose, Quaternion, Vector3
 from std_msgs.msg import ColorRGBA
 from visualization_msgs.msg import Marker, MarkerArray
@@ -49,6 +49,15 @@ def point(x, y, z=0.0):
 
 def yaw_quaternion(yaw):
     return Quaternion(z=math.sin(yaw / 2.0), w=math.cos(yaw / 2.0))
+
+
+def latest(header, frame_id=None):
+    """A copy of `header` with stamp 0: RViz then uses the newest transform instead of the one at the stamp.
+
+    For status markers whose stamp is old by design (a latched grid-step state, a collision event): looked up at their
+    stamp they fall out of the TF buffer and RViz reports an error instead of drawing them.
+    """
+    return type(header)(stamp=Time(), frame_id=header.frame_id if frame_id is None else frame_id)
 
 
 def _delete_all(header):
@@ -143,7 +152,7 @@ def tracked_obstacles(msg, ns='tracks', rgba=(1.0, 0.45, 0.1), outline_only=Fals
 def grid_step(msg, base_frame='base_link'):
     """GridStepState -> status text above the robot and the goal arrow."""
     rgba = STATE_COLOURS.get(int(msg.state), UNKNOWN_STATE_COLOUR)
-    text_header = type(msg.header)(stamp=msg.header.stamp, frame_id=base_frame)
+    text_header = latest(msg.header, base_frame)
     text = _marker(text_header, 'grid_step', 0, Marker.TEXT_VIEW_FACING, rgba, (0.0, 0.0, 0.22))
     text.pose.position = point(0.25, 0.0, TEXT_HEIGHT)
     name = msg.state_name or f'state {msg.state}'
@@ -153,7 +162,7 @@ def grid_step(msg, base_frame='base_link'):
     markers = [text]
     goal = msg.goal
     if goal.header.frame_id:
-        arrow = _marker(goal.header, 'grid_step', 1, Marker.ARROW, rgba, (0.8, 0.12, 0.12))
+        arrow = _marker(latest(goal.header), 'grid_step', 1, Marker.ARROW, rgba, (0.8, 0.12, 0.12))
         arrow.pose = goal.pose
         markers.append(arrow)
     return _array(text_header, markers)
@@ -214,9 +223,39 @@ def imu(msg, base_frame='base_link'):
 
 def collision(msg, base_frame='base_link'):
     """CollisionEvent -> red text above the robot for COLLISION_LIFETIME seconds (the event has no position)."""
-    header = type(msg.header)(stamp=msg.header.stamp, frame_id=base_frame)
+    header = latest(msg.header, base_frame)
     text = _marker(header, 'collision', 0, Marker.TEXT_VIEW_FACING, (1.0, 0.15, 0.15), (0.0, 0.0, 0.25))
     text.pose.position = point(0.25, 0.0, TEXT_HEIGHT + 0.3)
     text.text = f'hit {msg.other_object or "?"} with {msg.robot_link or "?"} ({msg.impulse:.1f} N s)'
     text.lifetime = Duration(sec=int(COLLISION_LIFETIME))
     return _array(header, [text])
+
+
+def pose_covariance(msg, yaw_line=1.0):
+    """PoseWithCovarianceStamped -> the 2-sigma x/y ellipse and the 2-sigma yaw spread as two lines.
+
+    Only the planar part of the 6x6 covariance (x, y, yaw): localization marks z, roll and pitch as unknown with a huge
+    variance, which RViz's own covariance display draws as an ellipsoid hundreds of metres across.
+    """
+    header = msg.header
+    pose = msg.pose.pose
+    cov = msg.pose.covariance
+    p = pose.position
+    q = pose.orientation
+    yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+    markers = []
+    outline = covariance_ellipse(cov[0], cov[1], cov[7])
+    if outline:
+        ellipse = _marker(header, 'pose_covariance', 0, Marker.LINE_STRIP, (1.0, 0.1, 1.0), (0.03, 0.0, 0.0))
+        ellipse.points = [point(p.x + dx, p.y + dy, 0.05) for dx, dy in outline]
+        markers.append(ellipse)
+    yaw_var = cov[35]
+    if math.isfinite(yaw_var) and yaw_var > 0.0:
+        spread = min(ELLIPSE_SIGMA * math.sqrt(yaw_var), math.pi)
+        wedge = _marker(header, 'pose_covariance', 1, Marker.LINE_LIST, (1.0, 1.0, 0.5), (0.02, 0.0, 0.0))
+        for side in (-1.0, 1.0):
+            angle = yaw + side * spread
+            wedge.points += [point(p.x, p.y, 0.05),
+                             point(p.x + yaw_line * math.cos(angle), p.y + yaw_line * math.sin(angle), 0.05)]
+        markers.append(wedge)
+    return _array(header, markers)

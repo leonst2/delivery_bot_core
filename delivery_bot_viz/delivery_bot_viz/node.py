@@ -4,6 +4,7 @@ Every input is optional: the node subscribes to all of them and draws whatever a
 stack.launch.py only with viz:=true, so the robot doesn't spend bandwidth on markers by default.
 """
 
+from geometry_msgs.msg import PoseWithCovarianceStamped
 import rclpy
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
@@ -42,6 +43,7 @@ class Viz(Node):
         self.drive_pub = publisher('/viz/drive_cmd')
         self.imu_pub = publisher('/viz/imu')
         self.collision_pub = publisher('/viz/collisions')
+        self.pose_pub = publisher('/viz/pose_covariance')
 
         self.create_subscription(TrackedObstacleArray, '/tracked_obstacles', self.on_tracks, 10)
         self.create_subscription(TrackedObstacleArray, '/ground_truth/dynamic_objects', self.on_truth, 10)
@@ -49,6 +51,7 @@ class Viz(Node):
         self.create_subscription(AckermannCommand, '/drive_cmd', self.on_drive, 10)
         self.create_subscription(Imu, '/imu', self.on_imu, qos_profile_sensor_data)
         self.create_subscription(CollisionEvent, '/sim/collisions', self.on_collision, 10)
+        self.create_subscription(PoseWithCovarianceStamped, '/pose', self.on_pose, 10)
 
         self.footprint_pub.publish(markers.footprint(Header(frame_id=self.base_frame), **fp))
         self.last_imu = None
@@ -85,6 +88,10 @@ class Viz(Node):
         self.last_imu = now
         self._seen('/imu')
         self.imu_pub.publish(markers.imu(msg, self.base_frame))
+
+    def on_pose(self, msg):
+        self._seen('/pose')
+        self.pose_pub.publish(markers.pose_covariance(msg))
 
     def on_collision(self, msg):
         self._seen('/sim/collisions')

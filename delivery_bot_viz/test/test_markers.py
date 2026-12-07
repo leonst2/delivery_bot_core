@@ -3,7 +3,7 @@ import os
 import re
 
 from ament_index_python.packages import get_package_prefix
-from geometry_msgs.msg import Point, PoseStamped, Vector3
+from geometry_msgs.msg import Point, PoseStamped, PoseWithCovarianceStamped, Vector3
 import pytest
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Header
@@ -173,3 +173,33 @@ def test_wheelbase_default_matches_the_geometry_library():
     value = _header_value('delivery_bot_geometry', 'delivery_bot_geometry/primitives.hpp',
                           r'double wheelbase\{([0-9.]+)\}')
     assert markers.WHEELBASE_DEFAULT == value
+
+
+def test_pose_covariance_uses_only_the_planar_part():
+    msg = PoseWithCovarianceStamped(header=Header(frame_id='map'))
+    msg.pose.pose.position.x = 3.0
+    msg.pose.pose.orientation.w = 1.0
+    cov = [0.0] * 36
+    cov[0], cov[7], cov[35] = 0.04, 0.01, 0.01
+    cov[14] = cov[21] = cov[28] = 1e6  # z, roll, pitch unknown, as localization reports them
+    msg.pose.covariance = cov
+    ids = by_id(markers.pose_covariance(msg))
+    ellipse, wedge = ids[0], ids[1]
+    assert max(p.x for p in ellipse.points) == pytest.approx(3.4)
+    assert max(abs(p.z) for p in ellipse.points) < 0.1
+    # Yaw: 2 sigma = 0.2 rad either side of the heading.
+    ends = [p for i, p in enumerate(wedge.points) if i % 2 == 1]
+    assert sorted(math.atan2(p.y, p.x - 3.0) for p in ends) == pytest.approx([-0.2, 0.2])
+
+
+def test_status_markers_use_the_latest_transform():
+    # A latched state stamped long ago must not be looked up at its stamp (it would fall out of the TF buffer).
+    state = GridStepState(state=GridStepState.PLAN, state_name='PLAN')
+    state.header.stamp.sec = 10
+    state.goal.header.frame_id = 'map'
+    state.goal.header.stamp.sec = 10
+    for marker in markers.grid_step(state).markers:
+        assert (marker.header.stamp.sec, marker.header.stamp.nanosec) == (0, 0)
+    event = CollisionEvent()
+    event.header.stamp.sec = 10
+    assert markers.collision(event).markers[1].header.stamp.sec == 0

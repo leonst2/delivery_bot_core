@@ -47,3 +47,10 @@ def test_no_goal_tool():
     tools = [tool['Class'] for tool in load()['Tools']]
     assert 'rviz_default_plugins/SetGoal' not in tools
     assert 'rviz_default_plugins/SetInitialPose' in tools
+
+
+def test_pose_covariance_is_drawn_by_the_marker_not_by_rviz():
+    # RViz's covariance display would draw the unknown z/roll/pitch variance (1e6) as a huge ellipsoid.
+    shown = topics(load())
+    assert shown['/pose']['Covariance']['Value'] is False
+    assert '/viz/pose_covariance' in shown
