@@ -46,7 +46,8 @@ jumps backward or its time source changes. The mapper uses planar x/y and yaw; i
 
 The default global geometry matches the bundled 100 m city map. In full mode the `std_srvs/Trigger` service
 `/occupancy/save_map` writes `<save_path>.pgm` and `<save_path>.yaml`: 0 occupied, 254 free, 205 unknown, P5 rows
-from highest to lowest y. Unknown regions stay unknown, so a city comparison requires sufficient coverage.
+from highest to lowest y. Saving fails without touching either file until at least one global cell has been observed.
+Unknown regions stay unknown, so a city comparison requires sufficient coverage.
 
 ## Running and testing
 
