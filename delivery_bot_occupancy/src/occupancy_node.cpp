@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -295,6 +296,10 @@ private:
       return;
     }
     const auto cells = global_->cells();
+    if (std::none_of(cells.begin(), cells.end(), [](std::int8_t value) { return value >= 0; })) {
+      response.message = "No global map cells have been observed";
+      return;
+    }
     const auto & p = global_->params();
     const std::string yaml_path = save_path_ + ".yaml";
     std::string pgm_path = save_path_ + ".XXXXXX.pgm";

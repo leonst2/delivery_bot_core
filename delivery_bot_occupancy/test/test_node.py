@@ -165,6 +165,82 @@ def test_full_mapping_and_save(tmp_path, monkeypatch):
         assert process.returncode in (0, -15), output
 
 
+def test_save_requires_observed_global_cells(tmp_path, monkeypatch):
+    monkeypatch.setenv('ROS_DOMAIN_ID', '84')
+    monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
+    save_path = tmp_path / 'result'
+    pgm_path = Path(f'{save_path}.pgm')
+    yaml_path = Path(f'{save_path}.yaml')
+    pgm_path.write_bytes(b'previous image')
+    yaml_path.write_bytes(b'previous metadata')
+    args = [os.environ['OCCUPANCY_EXECUTABLE'], '--ros-args', '-p', 'mapping:=full',
+            '-p', 'resolution:=1.0', '-p', 'local_width:=20', '-p', 'local_height:=20',
+            '-p', 'global_width:=20', '-p', 'global_height:=20',
+            '-p', 'global_origin_x_cells:=5', '-p', 'global_origin_y_cells:=0',
+            '-p', f'save_path:={save_path}']
+    process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    rclpy.init()
+    node = rclpy.create_node('occupancy_empty_global_test')
+    local = []
+    subscription = node.create_subscription(OccupancyGrid, '/occupancy/local', local.append, 10)
+    static_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
+                            durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    tf_pub = node.create_publisher(TFMessage, '/tf_static', static_qos)
+    cloud_pub = node.create_publisher(PointCloud2, '/perception/points', qos_profile_sensor_data)
+    client = node.create_client(Trigger, '/occupancy/save_map')
+    try:
+        spin_until(node, lambda: client.service_is_ready() and cloud_pub.get_subscription_count() > 0
+                   and tf_pub.get_subscription_count() > 0)
+        transforms = []
+        for parent, child in [('map', 'base_link'), ('base_link', 'lidar_link')]:
+            transform = TransformStamped()
+            transform.header.frame_id = parent
+            transform.child_frame_id = child
+            transform.transform.rotation.w = 1.0
+            transforms.append(transform)
+        tf_pub.publish(TFMessage(transforms=transforms))
+        cloud = PointCloud2()
+        cloud.header.frame_id = 'base_link'
+        cloud.height = 1
+        cloud.fields = [PointField(name=name, offset=offset, datatype=PointField.FLOAT32, count=1)
+                        for name, offset in [('x', 0), ('y', 4), ('z', 8)]]
+        cloud.point_step = 12
+
+        def integrate(seconds, point):
+            cloud.header.stamp.sec = seconds
+            cloud.width = int(point is not None)
+            cloud.row_step = 12 * cloud.width
+            cloud.data = b'' if point is None else struct.pack('<fff', point, 0.5, 0.0)
+
+            def publish_until_integrated():
+                cloud_pub.publish(cloud)
+                return any(grid.header.stamp.sec == seconds for grid in local)
+
+            spin_until(node, publish_until_integrated)
+
+        for seconds, point in [(1, None), (2, 2.5)]:
+            integrate(seconds, point)
+            future = client.call_async(Trigger.Request())
+            spin_until(node, future.done)
+            assert not future.result().success
+            assert pgm_path.read_bytes() == b'previous image'
+            assert yaml_path.read_bytes() == b'previous metadata'
+
+        integrate(3, 6.5)
+        future = client.call_async(Trigger.Request())
+        spin_until(node, future.done)
+        assert future.result().success, future.result().message
+        assert pgm_path.read_bytes() != b'previous image'
+        assert yaml_path.read_bytes() != b'previous metadata'
+        assert subscription
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+        process.terminate()
+        output, _ = process.communicate(timeout=10)
+        assert process.returncode in (0, -15), output
+
+
 def test_cloud_order_and_clock_rewind(monkeypatch):
     monkeypatch.setenv('ROS_DOMAIN_ID', '85')
     monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
