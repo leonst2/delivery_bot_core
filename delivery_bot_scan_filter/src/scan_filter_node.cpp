@@ -54,6 +54,7 @@ public:
       [this](const tf2_msgs::msg::TFMessage & message) { on_tf(message); });
     scan_publisher_ = create_publisher<LaserScan>("/scan/filtered", 10);
     points_publisher_ = create_publisher<PointCloud2>("/perception/points", 10);
+    clearing_publisher_ = create_publisher<PointCloud2>("/perception/clearing_points", 10);
     heartbeat_publisher_ = create_publisher<Heartbeat>("/heartbeat", 10);
     scan_subscription_ = create_subscription<LaserScan>(
       "/scan", rclcpp::SensorDataQoS(), [this](const LaserScan & scan) { on_scan(scan); });
@@ -143,7 +144,6 @@ private:
     }
     const SensorPose pose = tf_found_ ? pose_ : fallback_pose_;
     filter_.apply(geometry, pose, scan.ranges, keep_);
-
     LaserScan filtered = scan;
     const float removed =
       removed_as_nan_ ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
@@ -160,6 +160,10 @@ private:
 
     ScanFilter::to_points(geometry, pose, scan.ranges, scan.intensities, keep_, points_);
     points_publisher_->publish(make_cloud(scan.header.stamp));
+    filter_.no_return_points(geometry, pose, scan.ranges, points_);
+    if (!points_.empty()) {
+      clearing_publisher_->publish(make_cloud(scan.header.stamp));
+    }
   }
 
   PointCloud2 make_cloud(const builtin_interfaces::msg::Time & stamp) const
@@ -224,6 +228,7 @@ private:
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_static_subscription_;
   rclcpp::Publisher<LaserScan>::SharedPtr scan_publisher_;
   rclcpp::Publisher<PointCloud2>::SharedPtr points_publisher_;
+  rclcpp::Publisher<PointCloud2>::SharedPtr clearing_publisher_;
   rclcpp::Publisher<Heartbeat>::SharedPtr heartbeat_publisher_;
   rclcpp::TimerBase::SharedPtr timer_;
 };

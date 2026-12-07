@@ -47,6 +47,25 @@ TEST(OccupancyGrid, BeyondMaxRangeOnlyClears)
   EXPECT_EQ(cells[1 * 20 + 7], -1);
 }
 
+TEST(OccupancyGrid, NoReturnClearsHitInThreeUpdates)
+{
+  GridParameters p;
+  p.width = 20;
+  p.height = 20;
+  p.resolution = 1;
+  Grid grid(p, false);
+  for (int i = 0; i < 10; ++i) {
+    grid.update({1.5, 1.5}, {{4.5, 1.5}});
+  }
+  for (int i = 0; i < 3; ++i) {
+    grid.update({1.5, 1.5}, {{8.5, 1.5}}, true);
+  }
+  const auto cells = grid.cells();
+  EXPECT_LT(cells[1 * 20 + 4], 50);
+  EXPECT_LT(cells[1 * 20 + 8], 50);
+  EXPECT_EQ(cells[1 * 20 + 9], -1);
+}
+
 TEST(OccupancyGrid, RollingWindowRetainsOverlap)
 {
   GridParameters p;

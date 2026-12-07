@@ -91,6 +91,9 @@ public:
     lidar_ = create_subscription<PointCloud2>(
       "/perception/points", rclcpp::SensorDataQoS(),
       [this](const PointCloud2 & cloud) { receive_cloud(cloud, lidar_frame_); });
+    clearing_ = create_subscription<PointCloud2>(
+      "/perception/clearing_points", rclcpp::SensorDataQoS(),
+      [this](const PointCloud2 & cloud) { receive_cloud(cloud, lidar_frame_, true); });
     if (stereo_enabled_) {
       stereo_ = create_subscription<PointCloud2>(
         "/stereo/points", rclcpp::SensorDataQoS(),
@@ -192,7 +195,7 @@ private:
   }
 
   // NOLINTNEXTLINE(readability-function-cognitive-complexity)
-  void receive_cloud(const PointCloud2 & cloud, const std::string & sensor_frame)
+  void receive_cloud(const PointCloud2 & cloud, const std::string & sensor_frame, bool free_only = false)
   {
     received_cloud_ = true;
     if (cloud.header.frame_id != "base_link") {
@@ -236,9 +239,9 @@ private:
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Ignoring pose: %s", error.what());
       return;
     }
-    local_->update({world_sensor.x, world_sensor.y}, hits_);
+    local_->update({world_sensor.x, world_sensor.y}, hits_, free_only);
     if (global_) {
-      global_->update({world_sensor.x, world_sensor.y}, hits_);
+      global_->update({world_sensor.x, world_sensor.y}, hits_, free_only);
     }
     last_stamp_ = cloud.header.stamp;
     have_last_cloud_stamp_ = true;
@@ -348,6 +351,7 @@ private:
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_static_;
   rclcpp::Subscription<PointCloud2>::SharedPtr lidar_;
+  rclcpp::Subscription<PointCloud2>::SharedPtr clearing_;
   rclcpp::Subscription<PointCloud2>::SharedPtr stereo_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr local_publisher_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr global_publisher_;

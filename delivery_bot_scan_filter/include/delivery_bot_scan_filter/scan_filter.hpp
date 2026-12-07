@@ -95,7 +95,7 @@ public:
   void set_params(ScanFilterParams params);
   [[nodiscard]] const ScanFilterParams & params() const { return params_; }
 
-  /// Sets keep[i] = 1 for the beams that pass every enabled stage. Never keeps NaN, infinite or out-of-range beams.
+  /// Sets keep[i] = 1 for hits that pass every enabled stage. Never keeps no-return or invalid beams.
   /// Deterministic: the result only depends on the arguments. Reuses internal buffers, so it doesn't allocate once
   /// they have grown to the scan size.
   void apply(
@@ -106,6 +106,11 @@ public:
   static void to_points(
     const ScanGeometry & geometry, const SensorPose & pose, const std::vector<float> & ranges,
     const std::vector<float> & intensities, const std::vector<std::uint8_t> & keep, std::vector<Point> & points);
+
+  /// Unmasked no-return beams as free-only endpoints in base_link.
+  void no_return_points(
+    const ScanGeometry & geometry, const SensorPose & pose, const std::vector<float> & ranges,
+    std::vector<Point> & points) const;
 
 private:
   void median_stage(const ScanGeometry & geometry, const std::vector<float> & ranges);

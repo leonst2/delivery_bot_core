@@ -176,7 +176,7 @@ void Grid::ray(Point start, Point end, bool hit)
   }
 }
 
-void Grid::update(Point origin, const std::vector<Point> & hits)
+void Grid::update(Point origin, const std::vector<Point> & hits, bool free_only)
 {
   if (!std::isfinite(origin.x) || !std::isfinite(origin.y)) {
     throw std::invalid_argument("non-finite sensor origin");
@@ -189,7 +189,7 @@ void Grid::update(Point origin, const std::vector<Point> & hits)
   }
   touched_.clear();
   for (const auto & point : hits) {
-    ray(origin, point, true);
+    ray(origin, point, !free_only);
   }
   for (const auto i : touched_) {
     auto & cell = grid_[i];

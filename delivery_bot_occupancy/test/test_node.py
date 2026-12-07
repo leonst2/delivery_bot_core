@@ -48,6 +48,7 @@ def test_full_mapping_and_save(tmp_path, monkeypatch):
                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
     tf_pub = node.create_publisher(TFMessage, '/tf_static', static_qos)
     cloud_pub = node.create_publisher(PointCloud2, '/perception/points', qos_profile_sensor_data)
+    clearing_pub = node.create_publisher(PointCloud2, '/perception/clearing_points', qos_profile_sensor_data)
     stereo_pub = node.create_publisher(PointCloud2, '/stereo/points', qos_profile_sensor_data)
     client = node.create_client(Trigger, '/occupancy/save_map')
     try:
@@ -104,6 +105,15 @@ def test_full_mapping_and_save(tmp_path, monkeypatch):
         data = Path(f'{save_path}.pgm').read_bytes()
         raster = data.split(b'\n', 3)[3]
         assert raster[(19 - 10) * 20 + 12] == 0
+        spin_until(node, lambda: clearing_pub.get_subscription_count() > 0)
+        cloud.data = struct.pack('<fff', 8.5, 0.5, 0.0)
+        for _ in range(3):
+            previous = local[-1].data[index]
+            clearing_pub.publish(cloud)
+            spin_until(node, lambda: local[-1].data[index] < previous)
+        assert local[-1].data[index] < 50
+        endpoint = (0 - round(grid.info.origin.position.y)) * grid.info.width + (8 - round(grid.info.origin.position.x))
+        assert 0 <= local[-1].data[endpoint] < 50
         assert subscriptions
     finally:
         node.destroy_node()

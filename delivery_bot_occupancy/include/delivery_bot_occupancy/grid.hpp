@@ -30,7 +30,7 @@ class Grid
 public:
   Grid(GridParameters params, bool rolling, int origin_x = 0, int origin_y = 0);
   void center(double x, double y);
-  void update(Point origin, const std::vector<Point> & hits);
+  void update(Point origin, const std::vector<Point> & hits, bool free_only = false);
   [[nodiscard]] std::vector<std::int8_t> cells() const;
   [[nodiscard]] int origin_x() const { return origin_x_; }
   [[nodiscard]] int origin_y() const { return origin_y_; }

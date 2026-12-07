@@ -334,6 +334,31 @@ TEST(Points, AreInBaseLinkWithIntensity)
   EXPECT_FLOAT_EQ(points[0].intensity, 0.0F);
 }
 
+TEST(Points, NoReturnRaysExcludeMaskedAndInvalidBeams)
+{
+  dbs::ScanFilterParams p = all_off();
+  p.masks_enabled = true;
+  p.masks = {{0.5, 1.5}};
+  p.range_enabled = true;
+  p.max_range = 4.0;
+  dbs::ScanFilter filter(p);
+  const dbs::ScanGeometry geometry{0.0, 1.0, 0.05, 12.0};
+  const std::vector<float> ranges{kInf, kInf, 12.0F, kNan, -kInf, 13.0F, 2.0F};
+  std::vector<std::uint8_t> keep;
+  filter.apply(geometry, {1.0, 2.0, 0.5, 0.0}, ranges, keep);
+  EXPECT_EQ(keep[2], 0);
+  std::vector<dbs::Point> points;
+  filter.no_return_points(geometry, {1.0, 2.0, 0.5, 0.0}, ranges, points);
+  ASSERT_EQ(points.size(), 2U);
+  EXPECT_NEAR(points[0].x, 5.0, 1e-5);
+  EXPECT_NEAR(points[0].y, 2.0, 1e-5);
+  EXPECT_NEAR(points[1].x, 1.0 + 4.0 * std::cos(2.0), 1e-5);
+  EXPECT_NEAR(points[1].y, 2.0 + 4.0 * std::sin(2.0), 1e-5);
+  EXPECT_EQ(keep[6], 1);
+  filter.no_return_points({0.0, 1.0, 0.05, kInf}, kPose, ranges, points);
+  EXPECT_TRUE(points.empty());
+}
+
 // Acceptance: >= 99 % of the spurious returns removed, < 1 % of the valid returns lost, nothing invalid left.
 TEST(Acceptance, SyntheticNoiseIsRemovedAndValidReturnsSurvive)  // NOLINT(readability-function-cognitive-complexity)
 {

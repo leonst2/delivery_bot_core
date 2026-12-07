@@ -8,7 +8,8 @@ Occupancy-grid mapping from the scans and the stereo points.
 | Language | C++ (rclcpp) |
 | Executable | `occupancy` |
 
-`occupancy` consumes `/perception/points` in `base_link`, optionally `/stereo/points`, and the timestamped TF chain
+`occupancy` consumes `/perception/points` and free-only `/perception/clearing_points` in `base_link`, optionally
+`/stereo/points`, and the timestamped TF chain
 from `map` to `base_link` plus the sensor mounting TFs. It publishes the rolling `/occupancy/local` grid in `map`;
 `mapping:=full` also maintains and publishes `/occupancy/global`. The heartbeat reports OK while waiting for the
 first cloud, WARN if received clouds cannot be used or updates subsequently stop, and OK while mapping.
@@ -16,9 +17,8 @@ first cloud, WARN if received clouds cannot be used or updates subsequently stop
 The local grid uses ring-buffer indexing. Rays clear cells up to each hit and mark the endpoint occupied; a point
 past `max_range` only clears to that range. Hit and miss log odds are applied at most once per cell per cloud, with
 hits taking priority over crossing rays. The default saturation and miss values clear a previously saturated
-obstacle in three updates **when a clearing ray passes through it**. A point cloud contains only returns, not
-no-return beams: the mapper cannot infer free space behind a vanished obstacle unless a subsequent ray reaches
-through that space.
+obstacle in three updates when a clearing ray passes through it. The scan filter supplies unmasked no-return
+beams as free-only rays, so their endpoints are cleared rather than marked occupied.
 
 TF is evaluated at the cloud stamp, with interpolation and a configurable tolerance for the latest sample. Clouds
 without the required transforms are dropped with a warning rather than using a guessed sensor pose. The mapper

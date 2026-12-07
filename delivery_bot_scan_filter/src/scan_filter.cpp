@@ -78,7 +78,7 @@ void ScanFilter::apply(
 
   for (std::size_t i = 0; i < count; ++i) {
     const auto range = static_cast<double>(ranges[i]);
-    if (!std::isfinite(range) || range <= 0.0 || range < geometry.range_min || range > geometry.range_max) {
+    if (!std::isfinite(range) || range <= 0.0 || range < geometry.range_min || range >= geometry.range_max) {
       alive_[i] = 0;
       continue;
     }
@@ -209,6 +209,48 @@ void ScanFilter::to_points(
       {static_cast<float>(pose.x + cos_yaw * lx - sin_yaw * ly),
        static_cast<float>(pose.y + sin_yaw * lx + cos_yaw * ly), static_cast<float>(pose.z),
        has_intensity ? intensities[i] : 0.0F});
+  }
+}
+
+void ScanFilter::no_return_points(
+  const ScanGeometry & geometry, const SensorPose & pose, const std::vector<float> & ranges,
+  std::vector<Point> & points) const
+{
+  points.clear();
+  if (!std::isfinite(geometry.range_max) || geometry.range_max <= 0.0 ||
+      !std::isfinite(geometry.range_min) || geometry.range_min < 0.0 ||
+      geometry.range_min >= geometry.range_max) {
+    return;
+  }
+  const double limit = params_.range_enabled ? std::min(geometry.range_max, params_.max_range) : geometry.range_max;
+  if (!std::isfinite(limit) || limit <= 0.0 || limit < geometry.range_min ||
+      (params_.range_enabled && limit < params_.min_range)) {
+    return;
+  }
+  const double cos_yaw = std::cos(pose.yaw);
+  const double sin_yaw = std::sin(pose.yaw);
+  for (std::size_t i = 0; i < ranges.size(); ++i) {
+    const double range = ranges[i];
+    if (!(range == std::numeric_limits<float>::infinity() || range == geometry.range_max)) {
+      continue;
+    }
+    const double angle = geometry.angle_min + static_cast<double>(i) * geometry.angle_increment;
+    if (params_.masks_enabled && std::any_of(
+          params_.masks.begin(), params_.masks.end(),
+          [angle](const AngularMask & mask) { return in_sector(angle, mask); })) {
+      continue;
+    }
+    const double lx = limit * std::cos(angle);
+    const double ly = limit * std::sin(angle);
+    const double x = pose.x + cos_yaw * lx - sin_yaw * ly;
+    const double y = pose.y + sin_yaw * lx + cos_yaw * ly;
+    const Rectangle & box = params_.footprint;
+    const double pad = params_.footprint_padding;
+    if (params_.footprint_enabled && x >= box.x_min - pad && x <= box.x_max + pad &&
+        y >= box.y_min - pad && y <= box.y_max + pad) {
+      continue;
+    }
+    points.push_back({static_cast<float>(x), static_cast<float>(y), static_cast<float>(pose.z), 0.0F});
   }
 }
 
