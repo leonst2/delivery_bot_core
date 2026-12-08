@@ -148,6 +148,28 @@ TEST_F(StereoNodeTest, RequiresEnoughDisparitiesForUniqueness)
   EXPECT_NO_THROW(delivery_bot_stereo::StereoNode node(options));
 }
 
+TEST_F(StereoNodeTest, WaitingForInputsIsHealthy)
+{
+  spin(std::chrono::milliseconds(2300));
+  ASSERT_FALSE(heartbeats_.empty());
+  EXPECT_EQ(heartbeats_.back().status, Heartbeat::OK);
+  EXPECT_EQ(heartbeats_.back().detail, "waiting for stereo images and calibration");
+  EXPECT_TRUE(disparities_.empty());
+  EXPECT_TRUE(clouds_.empty());
+}
+
+TEST_F(StereoNodeTest, ImagesWithoutCalibrationWarn)
+{
+  auto pair = images(1, 1);
+  image_[0]->publish(pair[0]);
+  image_[1]->publish(pair[1]);
+  spin(std::chrono::milliseconds(300));
+  ASSERT_FALSE(heartbeats_.empty());
+  EXPECT_EQ(heartbeats_.back().status, Heartbeat::WARN);
+  EXPECT_EQ(heartbeats_.back().detail, "waiting for camera_info");
+  EXPECT_TRUE(clouds_.empty());
+}
+
 TEST_F(StereoNodeTest, PairsSameStampsAndPublishesOpticalDisparityAndBaseCloud)
 {
   calibration();
@@ -170,6 +192,27 @@ TEST_F(StereoNodeTest, PairsSameStampsAndPublishesOpticalDisparityAndBaseCloud)
   EXPECT_GT(clouds_[0].width, 0U);
   ASSERT_FALSE(heartbeats_.empty());
   EXPECT_EQ(heartbeats_.back().node, "stereo");
+  EXPECT_EQ(heartbeats_.back().status, Heartbeat::OK);
+}
+
+TEST_F(StereoNodeTest, StaleImagesWarnAndSuccessfulPairRecovers)
+{
+  calibration();
+  auto pair = images(1, 1);
+  image_[0]->publish(pair[0]);
+  image_[1]->publish(pair[1]);
+  spin(std::chrono::milliseconds(300));
+  ASSERT_EQ(clouds_.size(), 1U);
+  spin(std::chrono::milliseconds(2300));
+  ASSERT_FALSE(heartbeats_.empty());
+  EXPECT_EQ(heartbeats_.back().status, Heartbeat::WARN);
+  EXPECT_EQ(heartbeats_.back().detail, "stereo images are stale");
+
+  pair = images(2, 2);
+  image_[0]->publish(pair[0]);
+  image_[1]->publish(pair[1]);
+  spin(std::chrono::milliseconds(300));
+  ASSERT_EQ(clouds_.size(), 2U);
   EXPECT_EQ(heartbeats_.back().status, Heartbeat::OK);
 }
 

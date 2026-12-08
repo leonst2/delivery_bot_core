@@ -40,8 +40,8 @@ private:
   double ground_max_z_;
   double max_depth_;
   std::string base_frame_;
-  std::string problem_ = "waiting for stereo images and calibration";
-  std::chrono::steady_clock::time_point last_pair_{};
+  std::string problem_;
+  std::optional<std::chrono::steady_clock::time_point> last_pair_;
   std::array<std::optional<Camera>, 2> cameras_;
   std::array<std::vector<Pixel>, 2> maps_;
   std::array<std::vector<std::uint8_t>, 2> valid_;

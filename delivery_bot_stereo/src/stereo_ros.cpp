@@ -257,11 +257,11 @@ void StereoNode::heartbeat()
   delivery_bot_interfaces::msg::Heartbeat msg;
   msg.header.stamp = now();
   msg.node = get_name();
-  if (problem_.empty() && std::chrono::steady_clock::now() - last_pair_ > std::chrono::seconds(2)) {
+  if (problem_.empty() && last_pair_ && std::chrono::steady_clock::now() - *last_pair_ > std::chrono::seconds(2)) {
     problem_ = "stereo images are stale";
   }
   msg.status = problem_.empty() ? msg.OK : msg.WARN;
-  msg.detail = problem_;
+  msg.detail = problem_.empty() && !last_pair_ ? "waiting for stereo images and calibration" : problem_;
   heartbeat_pub_->publish(msg);
 }
 

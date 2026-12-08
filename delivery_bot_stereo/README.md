@@ -19,6 +19,8 @@ a positive baseline. `plumb_bob` distortion (five coefficients, or none) is supp
 rejected. The transforms from `base_link` to both optical frames must be available and agree with the baseline and
 rectification. Invalid calibration, unsupported images and missing transforms are reported; no cloud is published
 using a guessed pose.
+The heartbeat is OK while waiting for initial inputs, and WARN on processing errors or if processed stereo images
+become stale.
 
 Rectification uses inverse mapping and bilinear interpolation; the simulator's zero-distortion parallel cameras have
 an identity map. A census-window cost, uniqueness test, left-right consistency check and subpixel refinement remove
