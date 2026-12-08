@@ -19,6 +19,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from rclpy.task import Future
 from sensor_msgs.msg import LaserScan, PointCloud2
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
 
@@ -131,6 +132,8 @@ class Executive(Node):
         self.plan_client = ActionClient(self, PlanPath, '/plan_path')
         self.step_client = ActionClient(self, ExecuteStep, '/execute_step')
         self.costmap_client = self.create_client(Trigger, '/costmap/update')
+        self.safety_release_client = self.create_client(Trigger, '/safety/release')
+        self._safety_latched = False
         self.server = ActionServer(self, NavigateToGoal, '/navigate_to_goal', self._execute,
                                    goal_callback=self._on_goal_request, cancel_callback=self._on_cancel_request)
 
@@ -139,6 +142,7 @@ class Executive(Node):
         self.create_subscription(TFMessage, '/tf_static', lambda m: self._on_tf(m, True), TF_STATIC)
         self.create_subscription(TrackedObstacleArray, gs.TRACKS_TOPIC, self._on_tracks, 10)
         self.create_subscription(PoseStamped, '/goal_pose', self._on_goal_pose, 10)
+        self.create_subscription(String, '/safety/state', self._on_safety_state, LATCHED)
         for topic in self.loop.config.perceive_topics:
             if topic == gs.TRACKS_TOPIC:
                 continue
@@ -230,7 +234,30 @@ class Executive(Node):
             self.get_logger().warn(f'/goal_pose ignored: frame "{msg.header.frame_id}", expected {self.map_frame}')
             return
         self.get_logger().info(f'goal from /goal_pose: ({msg.pose.position.x:.2f}, {msg.pose.position.y:.2f})')
+        self._release_safety()
         self._run(self.loop.start(gs.Goal(to_pose2(msg.pose), 0.0), self._now()))
+
+    def _release_safety(self):
+        """A new goal starts over after a safety stop: release the latch (#20). Refused while an obstacle is still in
+        front of the robot; then the goal's steps fail as BLOCKED like any blocked step."""
+        if not self.safety_release_client.service_is_ready():
+            self.get_logger().debug('no /safety/release service: nothing to release')
+            return
+
+        def done(future):
+            response = future.result()
+            if response is not None and not response.success:
+                self.get_logger().warn(f'/safety/release refused: {response.message}')
+
+        self.safety_release_client.call_async(Trigger.Request()).add_done_callback(done)
+
+    def _on_safety_state(self, msg: String):
+        latched = msg.data.startswith('STOPPED_LATCHED')
+        if latched and not self._safety_latched:
+            reason = msg.data.partition(':')[2].strip() or msg.data
+            self.get_logger().warn(f'safety stop: {reason}')
+            self._run(self.loop.safety_stop(reason, self._now()))
+        self._safety_latched = latched
 
     def _goal_frame_ok(self, msg: PoseStamped) -> bool:
         p = msg.pose.position
@@ -285,6 +312,7 @@ class Executive(Node):
         self._goal_futures[id(goal_handle)] = future
         goal = gs.Goal(to_pose2(request.goal.pose), max(float(request.goal_tolerance), 0.0), goal_handle)
         self.get_logger().info(f'goal: ({goal.pose.x:.2f}, {goal.pose.y:.2f})')
+        self._release_safety()
         self._run(self.loop.start(goal, self._now()))
         finish: gs.Finish = await future
         self._goal_futures.pop(id(goal_handle), None)

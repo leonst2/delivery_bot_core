@@ -482,6 +482,45 @@ def test_cancel_when_idle_does_nothing():
     assert run.loop.cancel(0.0) == []
 
 
+def test_safety_stop_during_a_step_fails_the_goal_after_the_step_ends():
+    run = Run()
+    run.start()
+    plan_with(run, [])
+    assert run.do(run.loop.safety_stop('obstacle 0.20 m ahead', run.t)) == [CancelStep()]
+    run.do(run.loop.step_done(StepResult(False, cancelled=True)))
+    finish = run.last(Finish)
+    assert (finish.goal, finish.success, finish.error) == (GOAL, False, Error.BLOCKED)
+    assert finish.message == 'safety stop: obstacle 0.20 m ahead'
+    assert run.loop.state == State.FAILED
+    assert run.loop.goal is None
+
+
+def test_safety_stop_while_halted_fails_at_once():
+    run = Run()
+    run.start()
+    run.do(run.loop.safety_stop('obstacle', run.t))
+    assert run.last(Finish).error == Error.BLOCKED
+    assert run.loop.state == State.FAILED
+
+
+def test_safety_stop_without_a_goal_does_nothing():
+    run = Run()
+    assert run.do(run.loop.safety_stop('obstacle', run.t)) == []
+    assert run.loop.state == State.IDLE
+
+
+def test_a_new_goal_wins_over_a_safety_stop():
+    run = Run()
+    run.start()
+    plan_with(run, [])
+    goal2 = Goal(Pose2(-2.0, 0.0, 0.0), 0.0, handle='g2')
+    run.do(run.loop.start(goal2, run.t))
+    run.do(run.loop.safety_stop('obstacle', run.t))
+    run.do(run.loop.step_done(StepResult(False, cancelled=True)))
+    assert run.last(Finish).error == Error.CANCELLED
+    assert run.loop.goal == goal2
+
+
 def test_results_without_a_request_are_ignored():
     run = Run()
     run.start()

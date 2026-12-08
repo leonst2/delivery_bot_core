@@ -20,6 +20,8 @@ goal is reached. The mission manager (#22, multi-stop routes) will live here too
 | `/plan_path` | action `PlanPath` (client) | From the current pose (empty `start.frame_id`) to the goal, every cycle. |
 | `/execute_step` | action `ExecuteStep` (client) | The next `step_size` of the plan. |
 | `/costmap/update` | service `std_srvs/Trigger` (client) | Returns once both costmaps include every observation received before the call (#14). |
+| `/safety/release` | service `std_srvs/Trigger` (client) | Called once per accepted goal to clear a latched safety stop (#20). Skipped if the service isn't there; a refusal is logged. |
+| `/safety/state` | `std_msgs/String` (in, transient-local) | `STOPPED_LATCHED: …` fails the running goal (see below). |
 | `/odom` | `nav_msgs/Odometry` (in) | `twist.linear.x` for the halt check, by the message stamps. |
 | `/tf`, `/tf_static` | `tf2_msgs/TFMessage` (in) | `map → … → base_link` for the goal check. |
 | `/scan/filtered`, `/stereo/points`, `/tracked_obstacles` | `LaserScan`, `PointCloud2`, `TrackedObstacleArray` (in) | PERCEIVE waits for one of each that is newer than the halt (`perceive_topics`). |
@@ -50,6 +52,10 @@ goal is reached. The mission manager (#22, multi-stop routes) will live here too
 - **A new goal or a cancel** first cancels a running `PlanPath` or `ExecuteStep` and waits for its result, so the
   step controller has stopped the robot. A running `/costmap/update` can't be cancelled, so it's awaited. The old
   goal then ends as `ERROR_CANCELLED`, and the new one starts at HALT. A cancel ends in IDLE.
+- **Safety stop (#20).** When `/safety/state` turns `STOPPED_LATCHED`, a collision was imminent and the supervisor
+  has stopped the robot. The running plan or step is cancelled and the goal ends FAILED (`ERROR_BLOCKED`, message
+  `safety stop: <reason>`), so the mission ends rather than retrying into the obstacle. The next goal releases the
+  latch through `/safety/release` and starts at HALT. A new goal that is already pending wins over the stop.
 - **Determinism.** The state machine takes all times from stamps and the node clock, and checks tracks in id order.
   The same events give the same transitions and steps (`test_loop.py::test_deterministic`). A replay test against a
   recording waits for the record/replay harness (#27).
@@ -97,11 +103,12 @@ ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped "{header: {frame_
   - costmap, plan and step failures with their limits
   - yielding, stationary tracks and the yield timeout
   - pre-emption and cancel in every phase
+  - the safety stop
   - a clock reset, and determinism
 - `test_yield_check.py`, `test_planar_tf.py`: the geometry and the transform tree.
 - `test_executive_node.py`: the node in-process against fake `PlanPath`/`ExecuteStep` servers, `/costmap/update`,
   TF, odometry and sensors. Covers a full run, `/goal_pose`, pre-emption and cancel (the step is cancelled before the
-  next HALT), and rejected goals.
+  next HALT), a safety latch (`ERROR_BLOCKED`), one `/safety/release` per goal, and rejected goals.
 
 ## Limitations
 

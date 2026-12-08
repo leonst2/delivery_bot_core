@@ -15,6 +15,7 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import LaserScan, PointCloud2
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
 
@@ -54,12 +55,15 @@ class FakeWorld(Node):
         self.points_pub = self.create_publisher(PointCloud2, '/stereo/points', 10)
         self.tracks_pub = self.create_publisher(TrackedObstacleArray, '/tracked_obstacles', 10)
         self.goal_pub = self.create_publisher(PoseStamped, '/goal_pose', 10)
+        self.safety_pub = self.create_publisher(String, '/safety/state', STATE_LOG)
         self.create_subscription(GridStepState, '/grid_step/state', lambda m: self.states.append(m), STATE_LOG)
         self.create_timer(0.02, self._publish)
         ActionServer(self, PlanPath, '/plan_path', self._plan, callback_group=group)
         ActionServer(self, ExecuteStep, '/execute_step', self._step, callback_group=group,
                      cancel_callback=lambda _: CancelResponse.ACCEPT)
         self.create_service(Trigger, '/costmap/update', self._update, callback_group=group)
+        self.releases = 0
+        self.create_service(Trigger, '/safety/release', self._release, callback_group=group)
         self.nav = ActionClient(self, NavigateToGoal, '/navigate_to_goal', callback_group=group)
 
     def state_names(self):
@@ -111,6 +115,11 @@ class FakeWorld(Node):
         return result
 
     def _update(self, request, response):
+        response.success = True
+        return response
+
+    def _release(self, request, response):
+        self.releases += 1
         response.success = True
         return response
 
@@ -220,6 +229,34 @@ def test_cancel_ends_idle(ros):
     assert response.result.error_code == NavigateToGoal.Result.ERROR_CANCELLED
     spin_until(lambda: world.state_names()[-1:] == ['IDLE'])
     assert world.step_cancelled.is_set()
+
+
+def test_every_new_goal_releases_the_safety_latch_once(ros):
+    world, add, spin_until = ros
+    executive = add()
+    spin_until(executive.safety_release_client.service_is_ready)
+    response = result_of(navigate(world, spin_until, 0.5), spin_until)
+    assert response.result.success
+    spin_until(lambda: world.releases >= 1)
+    world.goal_pub.publish(pose_stamped(1.0, 0.0))
+    spin_until(lambda: world.state_names()[-1:] == ['DONE'] and world.x == pytest.approx(1.0))
+    spin_until(lambda: world.releases >= 2)
+    time.sleep(0.2)
+    assert world.releases == 2
+
+
+def test_a_safety_latch_fails_the_goal_as_blocked(ros):
+    world, add, spin_until = ros
+    add()
+    world.block_steps = True
+    handle = navigate(world, spin_until, 3.0)
+    spin_until(lambda: world.state_names()[-1:] == ['MOVE_ONE_STEP'])
+    world.safety_pub.publish(String(data='STOPPED_LATCHED: obstacle 0.20 m ahead'))
+    response = result_of(handle, spin_until)
+    assert (response.result.success, response.result.error_code) == (False, NavigateToGoal.Result.ERROR_BLOCKED)
+    assert world.step_cancelled.is_set()
+    spin_until(lambda: world.state_names()[-1:] == ['FAILED'])
+    assert world.states[-1].detail == 'safety stop: obstacle 0.20 m ahead'
 
 
 def test_goal_in_another_frame_is_rejected(ros):
