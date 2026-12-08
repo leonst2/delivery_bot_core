@@ -11,6 +11,11 @@
 
   <depend>delivery_bot_interfaces</depend>
   <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>tf2_msgs</depend>
+  <depend>eigen</depend>
+
+  <test_depend>ament_cmake_gtest</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

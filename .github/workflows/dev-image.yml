@@ -45,7 +45,8 @@ jobs:
           $RUN bash -c '
             set -e
             source install/setup.bash
-            ros2 launch delivery_bot_bringup stack.launch.py sim:=true &
+            ros2 launch delivery_bot_bringup stack.launch.py sim:=true \
+              map:="$(ros2 pkg prefix --share delivery_bot_map_server)/maps/city/map.yaml" &
             python3 src/delivery_bot_core/scripts/smoke_occupancy.py'
       - name: Lint (ruff, clang-format, clang-tidy, cargo fmt, clippy)
         run: |
