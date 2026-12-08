@@ -37,7 +37,7 @@ their card lands; each package README names its card.
 | `delivery_bot_geometry` | C++, Rust | SE(2), Reeds-Shepp/Dubins, Ackermann primitives and arc utilities library | #16 |
 | `delivery_bot_planner` | C++, Python | Hybrid-A* planner (PlanPath); smoothing, resampling, step segmentation | #17, #18 |
 | `delivery_bot_step_controller` | Rust | Step controller (ExecuteStep): follows one `step_size` arc and stops, see its [README](delivery_bot_step_controller/README.md) | #19 |
-| `delivery_bot_safety` | C++ | Command gating to `/drive_cmd`: clamping and watchdog, see its [README](delivery_bot_safety/README.md); scan-based emergency stop *(not started)* | #20, #61 |
+| `delivery_bot_safety` | C++ | Safety supervisor between `/drive_cmd_raw` and `/drive_cmd`: scan-based stop and slow-down zones, latched stop with `/safety/release`, clamping and watchdog, see its [README](delivery_bot_safety/README.md) | #20, #61 |
 | `delivery_bot_executive` | Python | Grid-step executive (NavigateToGoal), see its [README](delivery_bot_executive/README.md); mission manager *(not started)* | #21, #22 |
 | `delivery_bot_evaluation` | Python | Metrics recorder (per-run metrics against simulation ground truth), see its [README](delivery_bot_evaluation/README.md); scenarios, benchmarks, reports, record/replay *(not started)* | #23–#27 |
 
