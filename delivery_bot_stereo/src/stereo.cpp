@@ -20,21 +20,21 @@ void validate(const Camera & c)
     throw std::invalid_argument("invalid camera dimensions or focal length");
   }
   for (const auto & a : {c.k, c.r}) {
-    for (double v : a) {
+    for (const double v : a) {
       if (!std::isfinite(v)) {
         throw std::invalid_argument("non-finite camera matrix");
       }
     }
   }
-  for (double v : c.p) {
+  for (const double v : c.p) {
     if (!std::isfinite(v)) {
       throw std::invalid_argument("non-finite projection matrix");
     }
   }
-  if (!(c.d.empty() || c.d.size() == 5)) {
+  if (!c.d.empty() && c.d.size() != 5) {
     throw std::invalid_argument("only plumb_bob distortion with five coefficients is supported");
   }
-  for (double v : c.d) {
+  for (const double v : c.d) {
     if (!std::isfinite(v)) {
       throw std::invalid_argument("non-finite distortion coefficient");
     }
@@ -69,16 +69,17 @@ std::vector<std::uint32_t> census(const std::vector<std::uint8_t> & image, int w
   std::vector<std::uint32_t> out(image.size());
   for (int y = 2; y < height - 2; ++y) {
     for (int x = 2; x < width - 2; ++x) {
-      const auto center = image[static_cast<std::size_t>(y * width + x)];
+      const auto center = image[static_cast<std::size_t>(y) * width + x];
       std::uint32_t bits = 0;
       for (int dy = -2; dy <= 2; ++dy) {
         for (int dx = -2; dx <= 2; ++dx) {
           if (dx != 0 || dy != 0) {
-            bits = (bits << 1) | (image[static_cast<std::size_t>((y + dy) * width + x + dx)] < center);
+            bits = (bits << 1) |
+                   static_cast<std::uint32_t>(image[static_cast<std::size_t>(y + dy) * width + x + dx] < center);
           }
         }
       }
-      out[static_cast<std::size_t>(y * width + x)] = bits;
+      out[static_cast<std::size_t>(y) * width + x] = bits;
     }
   }
   return out;
@@ -94,7 +95,7 @@ std::vector<Pixel> rectification_map(const Camera & c)
   const double p1 = c.d.empty() ? 0 : c.d[2];
   const double p2 = c.d.empty() ? 0 : c.d[3];
   const double k3 = c.d.empty() ? 0 : c.d[4];
-  std::vector<Pixel> map(static_cast<std::size_t>(c.width * c.height), {kNan, kNan});
+  std::vector<Pixel> map(static_cast<std::size_t>(c.width) * c.height, {kNan, kNan});
   for (int y = 0; y < c.height; ++y) {
     for (int x = 0; x < c.width; ++x) {
       const double u = (x - c.p[2]) / c.p[0];
@@ -112,7 +113,7 @@ std::vector<Pixel> rectification_map(const Camera & c)
       const double radial = 1 + k1 * r2 + k2 * r2 * r2 + k3 * r2 * r2 * r2;
       const double xd = nx * radial + 2 * p1 * nx * ny + p2 * (r2 + 2 * nx * nx);
       const double yd = ny * radial + p1 * (r2 + 2 * ny * ny) + 2 * p2 * nx * ny;
-      map[static_cast<std::size_t>(y * c.width + x)] = {
+      map[static_cast<std::size_t>(y) * c.width + x] = {
         static_cast<float>(c.k[0] * xd + c.k[1] * yd + c.k[2]), static_cast<float>(c.k[4] * yd + c.k[5])};
     }
   }
@@ -122,19 +123,20 @@ std::vector<Pixel> rectification_map(const Camera & c)
 std::vector<std::uint8_t> rectification_validity(const Camera & c, const std::vector<Pixel> & map, int radius)
 {
   validate(c);
-  if (radius < 0 || map.size() != static_cast<std::size_t>(c.width * c.height)) {
+  if (radius < 0 || map.size() != static_cast<std::size_t>(c.width) * c.height) {
     throw std::invalid_argument("invalid rectification validity parameters");
   }
   const int stride = c.width + 1;
-  std::vector<int> integral(static_cast<std::size_t>(stride * (c.height + 1)), 0);
+  std::vector<int> integral(static_cast<std::size_t>(stride) * (c.height + 1), 0);
   for (int y = 0; y < c.height; ++y) {
     int row = 0;
     for (int x = 0; x < c.width; ++x) {
-      const auto & p = map[static_cast<std::size_t>(y * c.width + x)];
-      row +=
-        !std::isfinite(p.x) || !std::isfinite(p.y) || p.x < 0 || p.y < 0 || p.x > c.width - 1 || p.y > c.height - 1;
-      integral[static_cast<std::size_t>((y + 1) * stride + x + 1)] =
-        integral[static_cast<std::size_t>(y * stride + x + 1)] + row;
+      const auto & p = map[static_cast<std::size_t>(y) * c.width + x];
+      row += static_cast<int>(
+        !std::isfinite(p.x) || !std::isfinite(p.y) || p.x < 0 || p.y < 0 || p.x > static_cast<float>(c.width - 1) ||
+        p.y > static_cast<float>(c.height - 1));
+      integral[static_cast<std::size_t>(y + 1) * stride + x + 1] =
+        integral[static_cast<std::size_t>(y) * stride + x + 1] + row;
     }
   }
   std::vector<std::uint8_t> valid(map.size(), 0);
@@ -145,9 +147,9 @@ std::vector<std::uint8_t> rectification_validity(const Camera & c, const std::ve
       const int x1 = x + radius + 1;
       const int y1 = y + radius + 1;
       const int invalid =
-        integral[static_cast<std::size_t>(y1 * stride + x1)] - integral[static_cast<std::size_t>(y0 * stride + x1)] -
-        integral[static_cast<std::size_t>(y1 * stride + x0)] + integral[static_cast<std::size_t>(y0 * stride + x0)];
-      valid[static_cast<std::size_t>(y * c.width + x)] = invalid == 0;
+        integral[static_cast<std::size_t>(y1) * stride + x1] - integral[static_cast<std::size_t>(y0) * stride + x1] -
+        integral[static_cast<std::size_t>(y1) * stride + x0] + integral[static_cast<std::size_t>(y0) * stride + x0];
+      valid[static_cast<std::size_t>(y) * c.width + x] = static_cast<std::uint8_t>(invalid == 0);
     }
   }
   return valid;
@@ -159,12 +161,12 @@ std::vector<std::uint8_t> rectify_gray(
   validate(c);
   if (
     step < c.width * 3 || rgb.size() < static_cast<std::size_t>(step) * c.height ||
-    map.size() != static_cast<std::size_t>(c.width * c.height)) {
+    map.size() != static_cast<std::size_t>(c.width) * c.height) {
     throw std::invalid_argument("invalid rgb8 image or rectification map");
   }
-  std::vector<std::uint8_t> gray(static_cast<std::size_t>(c.width * c.height), 0);
+  std::vector<std::uint8_t> gray(static_cast<std::size_t>(c.width) * c.height, 0);
   const auto intensity = [&](int x, int y) {
-    const auto i = static_cast<std::size_t>(y * step + x * 3);
+    const auto i = static_cast<std::size_t>(y) * step + static_cast<std::size_t>(x) * 3;
     return (77 * rgb[i] + 150 * rgb[i + 1] + 29 * rgb[i + 2]) / 256.0;
   };
   for (std::size_t i = 0; i < map.size(); ++i) {
@@ -186,12 +188,12 @@ std::vector<std::uint8_t> rectify_gray(
   return gray;
 }
 
-std::vector<float> match(
+std::vector<float> match(  // NOLINT(readability-function-cognitive-complexity)
   const std::vector<std::uint8_t> & left, const std::vector<std::uint8_t> & right, int width, int height,
   const MatcherParams & params)
 {
   if (
-    width <= 0 || height <= 0 || left.size() != static_cast<std::size_t>(width * height) ||
+    width <= 0 || height <= 0 || left.size() != static_cast<std::size_t>(width) * height ||
     right.size() != left.size() || params.max_disparity < 4 || params.max_disparity >= width || params.radius < 1 ||
     params.radius > 15 || params.radius * 2 + 5 >= height || params.uniqueness < 0 || params.uniqueness > 100 ||
     !std::isfinite(params.consistency) || params.consistency < 0 || !std::isfinite(params.max_cost) ||
@@ -202,10 +204,20 @@ std::vector<float> match(
   const auto rc = census(right, width, height);
   const std::size_t size = left.size();
   const int inf = std::numeric_limits<int>::max() / 4;
-  std::vector<int> best(size, inf), second(size, inf), third(size, inf), fourth(size, inf);
-  std::vector<int> best_right(size, inf), right_d(size, 0), best_d(size, 0), second_d(size, 0), third_d(size, 0);
+  std::vector<int> best(size, inf);
+  std::vector<int> second(size, inf);
+  std::vector<int> third(size, inf);
+  std::vector<int> fourth(size, inf);
+  std::vector<int> best_right(size, inf);
+  std::vector<int> right_d(size, 0);
+  std::vector<int> best_d(size, 0);
+  std::vector<int> second_d(size, 0);
+  std::vector<int> third_d(size, 0);
   std::vector<int> fourth_d(size, 0);
-  std::vector<int> prior(size, inf), before(size, inf), after(size, inf), horizontal(size, 0);
+  std::vector<int> prior(size, inf);
+  std::vector<int> before(size, inf);
+  std::vector<int> after(size, inf);
+  std::vector<int> horizontal(size, 0);
   const int border = params.radius + 2;
   const int window = 2 * params.radius + 1;
   for (int d = 1; d <= params.max_disparity; ++d) {
@@ -213,7 +225,7 @@ std::vector<float> match(
     for (int y = 2; y < height - 2; ++y) {
       int sum = 0;
       for (int x = d + 2; x < width - 2; ++x) {
-        const auto i = static_cast<std::size_t>(y * width + x);
+        const auto i = static_cast<std::size_t>(y) * width + x;
         sum += popcount(lc[i] ^ rc[i - static_cast<std::size_t>(d)]);
         if (x >= d + 2 + window) {
           const auto old = i - static_cast<std::size_t>(window);
@@ -227,15 +239,15 @@ std::vector<float> match(
     for (int x = d + border; x < width - border; ++x) {
       int sum = 0;
       for (int y = 2; y < height - 2; ++y) {
-        const auto i = static_cast<std::size_t>(y * width + x);
+        const auto i = static_cast<std::size_t>(y) * width + x;
         sum += horizontal[i];
         if (y >= 2 + window) {
-          sum -= horizontal[i - static_cast<std::size_t>(window * width)];
+          sum -= horizontal[i - static_cast<std::size_t>(window) * width];
         }
         if (y < 2 + window - 1) {
           continue;
         }
-        const auto center = i - static_cast<std::size_t>(params.radius * width);
+        const auto center = i - static_cast<std::size_t>(params.radius) * width;
         const auto ri = center - static_cast<std::size_t>(d);
         if (best_d[center] == d - 1) {
           after[center] = sum;
@@ -278,7 +290,7 @@ std::vector<float> match(
   std::vector<float> result(size, kNan);
   for (int y = border; y < height - border; ++y) {
     for (int x = border; x < width - border; ++x) {
-      const auto i = static_cast<std::size_t>(y * width + x);
+      const auto i = static_cast<std::size_t>(y) * width + x;
       const int d = best_d[i];
       int alternative = inf;
       if (std::abs(second_d[i] - d) > 1) {
@@ -289,12 +301,13 @@ std::vector<float> match(
         alternative = fourth[i];
       }
       if (
-        d == 0 || x - d < border || alternative == inf || best[i] > params.max_cost * window * window ||
+        d == 0 || x - d < border || alternative == inf ||
+        static_cast<float>(best[i]) > params.max_cost * static_cast<float>(window) * static_cast<float>(window) ||
         (alternative - best[i]) * 100 <= params.uniqueness * std::max(best[i], 1) ||
-        std::abs(d - right_d[i - static_cast<std::size_t>(d)]) > params.consistency) {
+        static_cast<float>(std::abs(d - right_d[i - static_cast<std::size_t>(d)])) > params.consistency) {
         continue;
       }
-      float refined = static_cast<float>(d);
+      auto refined = static_cast<float>(d);
       if (before[i] != inf && after[i] != inf) {
         const double denominator = 2.0 * (before[i] + after[i] - 2 * best[i]);
         if (denominator > 0) {
@@ -315,7 +328,7 @@ std::vector<Eigen::Vector3f> point_cloud(
   validate(right);
   if (
     left.width != right.width || left.height != right.height ||
-    disparity.size() != static_cast<std::size_t>(left.width * left.height) || std::abs(left.p[0] - right.p[0]) > 1e-6 ||
+    disparity.size() != static_cast<std::size_t>(left.width) * left.height || std::abs(left.p[0] - right.p[0]) > 1e-6 ||
     std::abs(left.p[5] - right.p[5]) > 1e-6 || std::abs(left.p[6] - right.p[6]) > 1e-6 || voxel_size <= 0 ||
     max_depth <= 0) {
     throw std::invalid_argument("invalid stereo calibration or cloud parameters");
@@ -332,7 +345,7 @@ std::vector<Eigen::Vector3f> point_cloud(
   std::vector<Eigen::Vector3f> points;
   for (int y = 0; y < left.height; ++y) {
     for (int x = 0; x < left.width; ++x) {
-      const float d = disparity[static_cast<std::size_t>(y * left.width + x)];
+      const float d = disparity[static_cast<std::size_t>(y) * left.width + x];
       const double corrected = d - left.p[2] + right.p[2];
       if (!std::isfinite(corrected) || corrected <= 0) {
         continue;

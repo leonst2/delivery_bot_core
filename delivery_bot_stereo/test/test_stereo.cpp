@@ -37,14 +37,14 @@ std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>> images(int width
 {
   std::mt19937 rng(42);
   std::uniform_int_distribution<int> value(0, 255);
-  std::vector<std::uint8_t> left(static_cast<std::size_t>(width * height));
+  std::vector<std::uint8_t> left(static_cast<std::size_t>(width) * height);
   std::vector<std::uint8_t> right(left.size());
   for (auto & pixel : left) {
     pixel = static_cast<std::uint8_t>(value(rng));
   }
   for (int y = 0; y < height; ++y) {
     for (int x = 0; x < width - shift; ++x) {
-      right[static_cast<std::size_t>(y * width + x)] = left[static_cast<std::size_t>(y * width + x + shift)];
+      right[static_cast<std::size_t>(y) * width + x] = left[static_cast<std::size_t>(y) * width + x + shift];
     }
   }
   return {left, right};
@@ -58,22 +58,22 @@ TEST(Rectification, ParallelCameraIsIdentity)
   const auto map = ds::rectification_map(c);
   for (int y = 0; y < c.height; ++y) {
     for (int x = 0; x < c.width; ++x) {
-      const auto p = map[static_cast<std::size_t>(y * c.width + x)];
+      const auto p = map[static_cast<std::size_t>(y) * c.width + x];
       EXPECT_NEAR(p.x, x, 1e-5);
       EXPECT_NEAR(p.y, y, 1e-5);
     }
   }
 }
 
-TEST(Rectification, BilinearInterpolatesAndRejectsBadCalibration)
+TEST(Rectification, BilinearInterpolatesAndRejectsBadCalibration)  // NOLINT(readability-function-cognitive-complexity)
 {
   auto c = camera(4, 4);
   auto map = ds::rectification_map(c);
-  std::vector<std::uint8_t> rgb(4 * 4 * 3);
+  std::vector<std::uint8_t> rgb(std::size_t{4} * 4 * 3);
   for (int y = 0; y < 4; ++y) {
     for (int x = 0; x < 4; ++x) {
       for (int channel = 0; channel < 3; ++channel) {
-        rgb[static_cast<std::size_t>((y * 4 + x) * 3 + channel)] = static_cast<std::uint8_t>(x * 20 + y * 40);
+        rgb[(static_cast<std::size_t>(y) * 4 + x) * 3 + channel] = static_cast<std::uint8_t>(x * 20 + y * 40);
       }
     }
   }
@@ -94,18 +94,18 @@ TEST(Rectification, InvalidInputPixelsInvalidateTheirMatchingWindow)
   EXPECT_EQ(valid[12 * 32 + 13], 1);
 }
 
-TEST(Matching, KnownDepthAndOcclusions)
+TEST(Matching, KnownDepthAndOcclusions)  // NOLINT(readability-function-cognitive-complexity)
 {
   constexpr int width = 320;
   constexpr int height = 240;
   const auto left = camera(width, height);
   const auto right = camera(width, height, 0.062);
-  for (int shift : {4, 8, 16}) {
+  for (const int shift : {4, 8, 16}) {
     auto pair = images(width, height, shift);
     // An occluded region in the right image has no valid corresponding texture.
     for (int y = 60; y < 100; ++y) {
       for (int x = 100; x < 140; ++x) {
-        pair.second[static_cast<std::size_t>(y * width + x)] = 127;
+        pair.second[static_cast<std::size_t>(y) * width + x] = 127;
       }
     }
     const auto disp = ds::match(pair.first, pair.second, width, height, {});
@@ -113,11 +113,11 @@ TEST(Matching, KnownDepthAndOcclusions)
     int bad = 0;
     for (int y = 10; y < height - 10; ++y) {
       for (int x = 60; x < width - 10; ++x) {
-        const float d = disp[static_cast<std::size_t>(y * width + x)];
+        const float d = disp[static_cast<std::size_t>(y) * width + x];
         if (std::isfinite(d)) {
           const double error = std::abs(static_cast<double>(shift) / d - 1);
           errors.push_back(error);
-          bad += error > 0.2;
+          bad += static_cast<int>(error > 0.2);
         }
       }
     }
@@ -132,27 +132,27 @@ TEST(Matching, KnownDepthAndOcclusions)
 
 TEST(Matching, TexturelessHasNoReliableMatches)
 {
-  std::vector<std::uint8_t> image(160 * 120, 127);
+  const std::vector<std::uint8_t> image(std::size_t{160} * 120, 127);
   const auto result = ds::match(image, image, 160, 120, {});
   EXPECT_EQ(std::count_if(result.begin(), result.end(), [](float d) { return std::isfinite(d); }), 0);
 }
 
-TEST(Matching, RequiresEnoughDisparitiesForUniqueness)
+TEST(Matching, RequiresEnoughDisparitiesForUniqueness)  // NOLINT(readability-function-cognitive-complexity)
 {
   constexpr int width = 80;
   constexpr int height = 60;
   const auto pair = images(width, height, 2);
   ds::MatcherParams params;
-  for (int maximum : {1, 2, 3}) {
+  for (const int maximum : {1, 2, 3}) {
     params.max_disparity = maximum;
     EXPECT_THROW(ds::match(pair.first, pair.second, width, height, params), std::invalid_argument);
   }
   params.max_disparity = 4;
   const auto result = ds::match(pair.first, pair.second, width, height, params);
-  EXPECT_GT(std::count_if(result.begin(), result.end(), [](float d) {
-    return std::isfinite(d) && std::abs(d - 2.0F) < 0.5F;
-  }), 1000);
-  const std::vector<std::uint8_t> flat(width * height, 127);
+  EXPECT_GT(
+    std::count_if(result.begin(), result.end(), [](float d) { return std::isfinite(d) && std::abs(d - 2.0F) < 0.5F; }),
+    1000);
+  const std::vector<std::uint8_t> flat(static_cast<std::size_t>(width) * height, 127);
   const auto ambiguous = ds::match(flat, flat, width, height, params);
   EXPECT_EQ(std::count_if(ambiguous.begin(), ambiguous.end(), [](float d) { return std::isfinite(d); }), 0);
 }
@@ -170,17 +170,17 @@ TEST(Matching, IndependentImagesDoNotCreateReliableMatches)
   EXPECT_LT(valid, disparity.size() / 50);
 }
 
-TEST(Matching, SubpixelDepthBetweenTwoAndEightMetres)
+TEST(Matching, SubpixelDepthBetweenTwoAndEightMetres)  // NOLINT(readability-function-cognitive-complexity)
 {
   constexpr int width = 320;
   constexpr int height = 240;
-  for (double shift : {4.25, 4.4, 4.5, 4.75, 6.4, 10.3, 15.8}) {
+  for (const double shift : {4.25, 4.4, 4.5, 4.75, 6.4, 10.3, 15.8}) {
     auto pair = images(width, height, 0);
     const int whole = static_cast<int>(shift);
     const double fraction = shift - whole;
     for (int y = 0; y < height; ++y) {
       for (int x = 0; x < width - whole - 1; ++x) {
-        const auto i = static_cast<std::size_t>(y * width + x);
+        const auto i = static_cast<std::size_t>(y) * width + x;
         pair.second[i] = static_cast<std::uint8_t>(
           std::lround((1 - fraction) * pair.first[i + whole] + fraction * pair.first[i + whole + 1]));
       }
@@ -189,7 +189,7 @@ TEST(Matching, SubpixelDepthBetweenTwoAndEightMetres)
     std::vector<double> errors;
     for (int y = 10; y < height - 10; ++y) {
       for (int x = 60; x < width - 10; ++x) {
-        const float d = disp[static_cast<std::size_t>(y * width + x)];
+        const float d = disp[static_cast<std::size_t>(y) * width + x];
         if (std::isfinite(d)) {
           errors.push_back(std::abs(shift / d - 1));
         }
@@ -212,7 +212,7 @@ TEST(Cloud, RemovesGroundAndDeduplicatesVoxels)
 {
   const auto left = camera(160, 120);
   const auto right = camera(160, 120, 0.062);
-  std::vector<float> disparity(160 * 120, 8);
+  const std::vector<float> disparity(std::size_t{160} * 120, 8);
   Eigen::Isometry3d base = Eigen::Isometry3d::Identity();
   base.translation().z() = -4;
   EXPECT_TRUE(ds::point_cloud(disparity, left, right, base, 0.05, 0.08, 20).empty());

@@ -29,7 +29,7 @@ public:
 
 private:
   void on_info(int side, const sensor_msgs::msg::CameraInfo & info);
-  void on_image(int side, sensor_msgs::msg::Image::ConstSharedPtr image);
+  void on_image(int side, const sensor_msgs::msg::Image::ConstSharedPtr & image);
   void on_tf(const tf2_msgs::msg::TFMessage & message);
   std::optional<Eigen::Isometry3d> lookup(const std::string & frame) const;
   void process(const sensor_msgs::msg::Image & left, const sensor_msgs::msg::Image & right);

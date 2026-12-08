@@ -69,7 +69,7 @@ StereoNode::StereoNode(const rclcpp::NodeOptions & options)
     const std::string topic = side == 0 ? "/stereo/left/" : "/stereo/right/";
     image_subs_[side] = create_subscription<sensor_msgs::msg::Image>(
       topic + "image_raw", rclcpp::SensorDataQoS(),
-      [this, side](sensor_msgs::msg::Image::ConstSharedPtr image) { on_image(side, image); });
+      [this, side](const sensor_msgs::msg::Image::ConstSharedPtr & image) { on_image(side, image); });
     info_subs_[side] = create_subscription<sensor_msgs::msg::CameraInfo>(
       topic + "camera_info", rclcpp::SensorDataQoS(),
       [this, side](const sensor_msgs::msg::CameraInfo & info) { on_info(side, info); });
@@ -82,15 +82,17 @@ StereoNode::StereoNode(const rclcpp::NodeOptions & options)
   timer_ = create_wall_timer(std::chrono::duration<double>(heartbeat_period), [this] { heartbeat(); });
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void StereoNode::on_info(int side, const sensor_msgs::msg::CameraInfo & info)
 {
   try {
     Camera camera = camera_from_info(info);
+    const auto & existing = cameras_[side];
     // Avoid rebuilding the map for camera_info repeated alongside each image.
     if (
-      cameras_[side] && cameras_[side]->width == camera.width && cameras_[side]->height == camera.height &&
-      cameras_[side]->k == camera.k && cameras_[side]->r == camera.r && cameras_[side]->p == camera.p &&
-      cameras_[side]->d == camera.d && frames_[side] == strip(info.header.frame_id)) {
+      existing && existing->width == camera.width && existing->height == camera.height && existing->k == camera.k &&
+      existing->r == camera.r && existing->p == camera.p && existing->d == camera.d &&
+      frames_[side] == strip(info.header.frame_id)) {
       return;
     }
     auto map = rectification_map(camera);
@@ -106,11 +108,11 @@ void StereoNode::on_info(int side, const sensor_msgs::msg::CameraInfo & info)
   }
 }
 
-void StereoNode::on_tf(const tf2_msgs::msg::TFMessage & message)
+void StereoNode::on_tf(const tf2_msgs::msg::TFMessage & message)  // NOLINT(readability-function-cognitive-complexity)
 {
   for (const auto & t : message.transforms) {
     const auto & q = t.transform.rotation;
-    Eigen::Quaterniond rotation(q.w, q.x, q.y, q.z);
+    const Eigen::Quaterniond rotation(q.w, q.x, q.y, q.z);
     if (!std::isfinite(rotation.norm()) || rotation.norm() < 1e-8) {
       RCLCPP_WARN(get_logger(), "Ignoring invalid TF for %s", t.child_frame_id.c_str());
       continue;
@@ -138,7 +140,8 @@ std::optional<Eigen::Isometry3d> StereoNode::lookup(const std::string & frame) c
   return current == base_frame_ ? std::optional<Eigen::Isometry3d>(pose) : std::nullopt;
 }
 
-void StereoNode::on_image(int side, sensor_msgs::msg::Image::ConstSharedPtr image)
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+void StereoNode::on_image(int side, const sensor_msgs::msg::Image::ConstSharedPtr & image)
 {
   const auto stamp = rclcpp::Time(image->header.stamp).nanoseconds();
   auto it =
@@ -161,20 +164,23 @@ void StereoNode::on_image(int side, sensor_msgs::msg::Image::ConstSharedPtr imag
   }
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void StereoNode::process(const sensor_msgs::msg::Image & left, const sensor_msgs::msg::Image & right)
 {
-  if (!cameras_[0] || !cameras_[1]) {
+  const auto & left_camera = cameras_[0];
+  const auto & right_camera = cameras_[1];
+  if (!left_camera || !right_camera) {
     problem_ = "waiting for camera_info";
     return;
   }
   try {
     if (
-      left.encoding != "rgb8" || right.encoding != "rgb8" || left.width != static_cast<unsigned>(cameras_[0]->width) ||
-      left.height != static_cast<unsigned>(cameras_[0]->height) ||
-      right.width != static_cast<unsigned>(cameras_[1]->width) ||
-      right.height != static_cast<unsigned>(cameras_[1]->height) || strip(left.header.frame_id) != frames_[0] ||
-      strip(right.header.frame_id) != frames_[1] || cameras_[0]->width != cameras_[1]->width ||
-      cameras_[0]->height != cameras_[1]->height) {
+      left.encoding != "rgb8" || right.encoding != "rgb8" || left.width != static_cast<unsigned>(left_camera->width) ||
+      left.height != static_cast<unsigned>(left_camera->height) ||
+      right.width != static_cast<unsigned>(right_camera->width) ||
+      right.height != static_cast<unsigned>(right_camera->height) || strip(left.header.frame_id) != frames_[0] ||
+      strip(right.header.frame_id) != frames_[1] || left_camera->width != right_camera->width ||
+      left_camera->height != right_camera->height) {
       throw std::invalid_argument("image encoding, dimensions, or optical frame do not match camera_info");
     }
     const auto pose = lookup(left.header.frame_id);
@@ -184,23 +190,24 @@ void StereoNode::process(const sensor_msgs::msg::Image & left, const sensor_msgs
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s", problem_.c_str());
       return;
     }
-    Eigen::Matrix3d left_r, right_r;
+    Eigen::Matrix3d left_r;
+    Eigen::Matrix3d right_r;
     for (int i = 0; i < 9; ++i) {
-      left_r(i / 3, i % 3) = cameras_[0]->r[static_cast<std::size_t>(i)];
-      right_r(i / 3, i % 3) = cameras_[1]->r[static_cast<std::size_t>(i)];
+      left_r(i / 3, i % 3) = left_camera->r[static_cast<std::size_t>(i)];
+      right_r(i / 3, i % 3) = right_camera->r[static_cast<std::size_t>(i)];
     }
     const Eigen::Isometry3d left_from_right = pose->inverse() * *right_pose;
     const Eigen::Vector3d rectified_offset = left_r * left_from_right.translation();
-    const double baseline = cameras_[0]->p[3] / cameras_[0]->p[0] - cameras_[1]->p[3] / cameras_[1]->p[0];
+    const double baseline = left_camera->p[3] / left_camera->p[0] - right_camera->p[3] / right_camera->p[0];
     if (
       (rectified_offset - Eigen::Vector3d(baseline, 0, 0)).norm() > 0.002 ||
       !(left_r * left_from_right.linear() * right_r.transpose()).isApprox(Eigen::Matrix3d::Identity(), 0.001)) {
       throw std::invalid_argument("TF between optical frames disagrees with stereo camera_info");
     }
-    const auto lg = rectify_gray(left.data, static_cast<int>(left.step), *cameras_[0], maps_[0]);
-    const auto rg = rectify_gray(right.data, static_cast<int>(right.step), *cameras_[1], maps_[1]);
-    auto disparity = match(lg, rg, cameras_[0]->width, cameras_[0]->height, matcher_);
-    const int width = cameras_[0]->width;
+    const auto lg = rectify_gray(left.data, static_cast<int>(left.step), *left_camera, maps_[0]);
+    const auto rg = rectify_gray(right.data, static_cast<int>(right.step), *right_camera, maps_[1]);
+    auto disparity = match(lg, rg, left_camera->width, left_camera->height, matcher_);
+    const int width = left_camera->width;
     for (std::size_t i = 0; i < disparity.size(); ++i) {
       if (!std::isfinite(disparity[i])) {
         continue;
@@ -208,19 +215,19 @@ void StereoNode::process(const sensor_msgs::msg::Image & left, const sensor_msgs
       const int x = static_cast<int>(i % static_cast<std::size_t>(width));
       const int right_x = x - static_cast<int>(std::lround(disparity[i]));
       if (
-        !valid_[0][i] || right_x < 0 || right_x >= width ||
-        !valid_[1][i - static_cast<std::size_t>(x) + static_cast<std::size_t>(right_x)]) {
+        valid_[0][i] == 0 || right_x < 0 || right_x >= width ||
+        valid_[1][i - static_cast<std::size_t>(x) + static_cast<std::size_t>(right_x)] == 0) {
         disparity[i] = std::numeric_limits<float>::quiet_NaN();
       }
     }
     const auto points =
-      point_cloud(disparity, *cameras_[0], *cameras_[1], *pose, voxel_size_, ground_max_z_, max_depth_);
+      point_cloud(disparity, *left_camera, *right_camera, *pose, voxel_size_, ground_max_z_, max_depth_);
     sensor_msgs::msg::Image image;
     image.header = left.header;
     image.width = left.width;
     image.height = left.height;
     image.encoding = "32FC1";
-    image.is_bigendian = false;
+    image.is_bigendian = 0;
     image.step = image.width * sizeof(float);
     image.data.resize(disparity.size() * sizeof(float));
     std::memcpy(image.data.data(), disparity.data(), image.data.size());
@@ -233,7 +240,9 @@ void StereoNode::process(const sensor_msgs::msg::Image & left, const sensor_msgs
       3, "x", 1, sensor_msgs::msg::PointField::FLOAT32, "y", 1, sensor_msgs::msg::PointField::FLOAT32, "z", 1,
       sensor_msgs::msg::PointField::FLOAT32);
     modifier.resize(points.size());
-    sensor_msgs::PointCloud2Iterator<float> x(cloud, "x"), y(cloud, "y"), z(cloud, "z");
+    sensor_msgs::PointCloud2Iterator<float> x(cloud, "x");
+    sensor_msgs::PointCloud2Iterator<float> y(cloud, "y");
+    sensor_msgs::PointCloud2Iterator<float> z(cloud, "z");
     for (const auto & p : points) {
       *x = p.x();
       *y = p.y();
@@ -260,7 +269,8 @@ void StereoNode::heartbeat()
   if (problem_.empty() && last_pair_ && std::chrono::steady_clock::now() - *last_pair_ > std::chrono::seconds(2)) {
     problem_ = "stereo images are stale";
   }
-  msg.status = problem_.empty() ? msg.OK : msg.WARN;
+  msg.status =
+    problem_.empty() ? delivery_bot_interfaces::msg::Heartbeat::OK : delivery_bot_interfaces::msg::Heartbeat::WARN;
   msg.detail = problem_.empty() && !last_pair_ ? "waiting for stereo images and calibration" : problem_;
   heartbeat_pub_->publish(msg);
 }

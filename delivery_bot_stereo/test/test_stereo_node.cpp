@@ -94,7 +94,7 @@ protected:
     spin(std::chrono::milliseconds(300));
   }
 
-  std::array<Image, 2> images(int left_stamp, int right_stamp)
+  static std::array<Image, 2> images(int left_stamp, int right_stamp)
   {
     std::array<Image, 2> pair;
     std::mt19937 rng(42);
@@ -105,7 +105,7 @@ protected:
       pair[i].height = 120;
       pair[i].encoding = "rgb8";
       pair[i].step = 480;
-      pair[i].data.resize(160 * 120 * 3);
+      pair[i].data.resize(std::size_t{160} * 120 * 3);
     }
     for (std::size_t i = 0; i < pair[0].data.size(); i += 3) {
       const auto value = static_cast<std::uint8_t>(rng() & 255U);
@@ -114,8 +114,8 @@ protected:
     for (int y = 0; y < 120; ++y) {
       for (int x = 0; x < 152; ++x) {
         for (int channel = 0; channel < 3; ++channel) {
-          pair[1].data[static_cast<std::size_t>(3 * (y * 160 + x) + channel)] =
-            pair[0].data[static_cast<std::size_t>(3 * (y * 160 + x + 8) + channel)];
+          pair[1].data[3 * (static_cast<std::size_t>(y) * 160 + x) + channel] =
+            pair[0].data[3 * (static_cast<std::size_t>(y) * 160 + x + 8) + channel];
         }
       }
     }
@@ -136,16 +136,16 @@ protected:
   std::vector<Heartbeat> heartbeats_;
 };
 
-TEST_F(StereoNodeTest, RequiresEnoughDisparitiesForUniqueness)
+TEST_F(StereoNodeTest, RequiresEnoughDisparitiesForUniqueness)  // NOLINT(readability-function-cognitive-complexity)
 {
-  for (int maximum : {1, 2, 3}) {
+  for (const int maximum : {1, 2, 3}) {
     rclcpp::NodeOptions options;
     options.parameter_overrides({rclcpp::Parameter("max_disparity", maximum)});
-    EXPECT_THROW(delivery_bot_stereo::StereoNode node(options), std::invalid_argument);
+    EXPECT_THROW(const delivery_bot_stereo::StereoNode node(options), std::invalid_argument);
   }
   rclcpp::NodeOptions options;
   options.parameter_overrides({rclcpp::Parameter("max_disparity", 4)});
-  EXPECT_NO_THROW(delivery_bot_stereo::StereoNode node(options));
+  EXPECT_NO_THROW(const delivery_bot_stereo::StereoNode node(options));
 }
 
 TEST_F(StereoNodeTest, WaitingForInputsIsHealthy)
@@ -186,7 +186,7 @@ TEST_F(StereoNodeTest, PairsSameStampsAndPublishesOpticalDisparityAndBaseCloud)
   EXPECT_EQ(disparities_[0].header.frame_id, "left_optical");
   EXPECT_EQ(disparities_[0].header.stamp.sec, 1);
   EXPECT_EQ(disparities_[0].encoding, "32FC1");
-  EXPECT_EQ(disparities_[0].data.size(), 160U * 120 * sizeof(float));
+  EXPECT_EQ(disparities_[0].data.size(), std::size_t{160} * 120 * sizeof(float));
   EXPECT_EQ(clouds_[0].header.frame_id, "base_link");
   EXPECT_EQ(clouds_[0].header.stamp.sec, 1);
   EXPECT_GT(clouds_[0].width, 0U);
@@ -228,6 +228,7 @@ TEST_F(StereoNodeTest, MissingTransformDoesNotPublishMisframedCloud)
   EXPECT_EQ(heartbeats_.back().status, Heartbeat::WARN);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity)
 TEST_F(StereoNodeTest, PairsAfterTimestampRewindWithFullPendingQueue)
 {
   calibration();
