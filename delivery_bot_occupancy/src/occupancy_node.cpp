@@ -109,19 +109,16 @@ public:
     timer_ = create_wall_timer(std::chrono::duration<double>(heartbeat_period), [this] { heartbeat(); });
     publish_timer_ = create_wall_timer(std::chrono::duration<double>(publish_period), [this] { publish(); });
     if (global_) {
-      global_publish_timer_ = create_wall_timer(
-        std::chrono::duration<double>(global_publish_period),
-        [this, cached_update = std::chrono::steady_clock::time_point{},
-         snapshot = nav_msgs::msg::OccupancyGrid{}]() mutable {
-          if (!updated_ || global_publisher_->get_subscription_count() == 0) {
-            return;
-          }
-          if (snapshot.data.empty() || cached_update != last_update_) {
-            snapshot = message(*global_);
-            cached_update = last_update_;
-          }
-          global_publisher_->publish(snapshot);
-        });
+      global_publish_timer_ = create_wall_timer(std::chrono::duration<double>(global_publish_period), [this] {
+        if (!updated_ || global_publisher_->get_subscription_count() == 0) {
+          return;
+        }
+        if (global_snapshot_.data.empty() || global_snapshot_update_ != last_update_) {
+          global_snapshot_ = message(*global_);
+          global_snapshot_update_ = last_update_;
+        }
+        global_publisher_->publish(global_snapshot_);
+      });
     }
   }
 
@@ -390,6 +387,8 @@ private:
   rclcpp::JumpHandler::SharedPtr clock_jump_handler_;
   builtin_interfaces::msg::Time last_stamp_;
   std::chrono::steady_clock::time_point last_update_;
+  std::chrono::steady_clock::time_point global_snapshot_update_;
+  nav_msgs::msg::OccupancyGrid global_snapshot_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_static_;
   rclcpp::Subscription<PointCloud2>::SharedPtr lidar_;
