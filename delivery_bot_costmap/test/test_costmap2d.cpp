@@ -1,0 +1,188 @@
+// Inflation, the cached regional update and the local window of the layered costmap (delivery_bot_core#14).
+
+#include <gtest/gtest.h>
+
+#include <cstdint>
+#include <vector>
+
+#include "delivery_bot_costmap/costmap2d.hpp"
+
+namespace dbcm = delivery_bot_costmap;
+using dbcm::Grid;
+
+namespace
+{
+
+// Deterministic pseudo-random numbers (no std::random_device: the tests must be reproducible).
+class Lcg
+{
+public:
+  explicit Lcg(std::uint32_t seed)
+  : state_(seed)
+  {
+  }
+  int below(int n)
+  {
+    state_ = state_ * 1664525U + 1013904223U;
+    return static_cast<int>((state_ >> 8) % static_cast<std::uint32_t>(n));
+  }
+
+private:
+  std::uint32_t state_;
+};
+
+// A 30 x 20 m map at 0.1 m with scattered walls and an unknown corner.
+Grid city(Lcg & rng)
+{
+  Grid map(300, 200, 0.1, -10.0, -5.0, std::int8_t{0});
+  for (int i = 0; i < 40; ++i) {
+    const int x0 = rng.below(290);
+    const int y0 = rng.below(190);
+    const bool horizontal = rng.below(2) == 0;
+    for (int k = 0; k < 10; ++k) {
+      map.set(horizontal ? x0 + k : x0, horizontal ? y0 : y0 + k, 100);
+    }
+  }
+  for (int y = 0; y < 30; ++y) {
+    for (int x = 0; x < 30; ++x) {
+      map.set(x, y, -1);
+    }
+  }
+  return map;
+}
+
+// The reference: all layers combined on the full grid, then one inflation over every lethal cell.
+Grid reference(
+  const Grid & map, const Grid * observation, const std::vector<dbcm::Track> & tracks,
+  const dbcm::CostmapParams & params)
+{
+  Grid layers = dbcm::static_layer(map, params.occupied_threshold);
+  if (observation != nullptr) {
+    dbcm::apply_observation(layers, *observation, params.occupied_threshold);
+  }
+  dbcm::apply_track_discs(layers, tracks, params.prediction);
+  const auto inflated = dbcm::inflate_lethal(layers, params.inflation());
+  for (int y = 0; y < layers.height(); ++y) {
+    for (int x = 0; x < layers.width(); ++x) {
+      const std::int8_t c = inflated[layers.index(x, y)];
+      if (c > 0) {
+        layers.set(x, y, dbcm::max_cost(layers.at(x, y), c));
+      }
+    }
+  }
+  dbcm::apply_track_corridors(layers, tracks, params.prediction);
+  return layers;
+}
+
+}  // namespace
+
+TEST(Inflation, SoftGradientAroundObstaclesOnly)  // NOLINT(readability-function-cognitive-complexity)
+{
+  Grid map(60, 60, 0.05, 0.0, 0.0, std::int8_t{0});
+  map.set(30, 30, 100);
+  dbcm::Costmap2D costmap;
+  costmap.set_static_map(map);
+  const Grid & costs = costmap.global();
+  EXPECT_EQ(costs.at(30, 30), dbcm::kLethal);
+  EXPECT_GT(costs.at(31, 30), 80);  // 0.05 m away
+  std::int8_t previous = dbcm::kLethal;
+  for (int x = 31; x < 60; ++x) {
+    const std::int8_t cost = costs.at(x, 30);
+    EXPECT_LT(cost, dbcm::kLethal);
+    EXPECT_LE(cost, previous);
+    previous = cost;
+  }
+  EXPECT_GT(costs.at(49, 30), 0);  // 0.95 m
+  EXPECT_EQ(costs.at(50, 30), 0);  // 1.0 m: the inflation radius
+}
+
+TEST(Inflation, UnknownStaysUnknownAwayFromObstacles)
+{
+  Grid map(40, 40, 0.05, 0.0, 0.0, std::int8_t{-1});
+  map.set(0, 0, 100);
+  dbcm::Costmap2D costmap;
+  costmap.set_static_map(map);
+  EXPECT_EQ(costmap.global().at(39, 39), dbcm::kUnknown);
+  EXPECT_GT(costmap.global().at(1, 0), 0);  // known through the inflation
+}
+
+TEST(Costmap2D, RegionalUpdateMatchesFullRecomputation)
+{
+  Lcg rng(14);
+  const Grid map = city(rng);
+  const dbcm::CostmapParams params;
+  dbcm::Costmap2D costmap(params);
+  costmap.set_static_map(map);
+
+  // A 10 x 10 m observation at 0.1 m with a few obstacles, free elsewhere, one unknown strip.
+  Grid observation(100, 100, 0.1, -2.0, -4.0, std::int8_t{0});
+  for (int i = 0; i < 60; ++i) {
+    observation.set(rng.below(100), rng.below(100), 100);
+  }
+  for (int y = 0; y < 100; ++y) {
+    observation.set(99, y, -1);
+  }
+  dbcm::Track crossing;
+  crossing.position = {12.0, 3.0};
+  crossing.predicted = {14.0, 1.5};
+  crossing.radius = 0.3;
+  crossing.sigma_max = 0.1;
+  crossing.speed = 4.0;
+  dbcm::Track parked = crossing;
+  parked.position = {-9.95, -4.95};  // at the map corner: the region is clipped
+  parked.speed = 0.0;
+  const std::vector<dbcm::Track> tracks{crossing, parked};
+
+  costmap.update(&observation, tracks);
+  EXPECT_EQ(costmap.global().data(), reference(map, &observation, tracks, params).data());
+
+  // Static only again: the previous observation must be gone.
+  costmap.update(nullptr, {});
+  EXPECT_EQ(costmap.global().data(), costmap.static_costs().data());
+  EXPECT_EQ(costmap.global().data(), reference(map, nullptr, {}, params).data());
+}
+
+TEST(Costmap2D, NewMapReplacesTheCache)
+{
+  dbcm::Costmap2D costmap;
+  EXPECT_FALSE(costmap.has_map());
+  EXPECT_THROW(costmap.update(nullptr, {}), std::logic_error);
+  Grid first(20, 20, 0.1, 0.0, 0.0, std::int8_t{0});
+  first.set(5, 5, 100);
+  costmap.set_static_map(first);
+  costmap.set_static_map(Grid(10, 10, 0.1, 0.0, 0.0, std::int8_t{0}));
+  EXPECT_EQ(costmap.global().width(), 10);
+  for (const auto value : costmap.global().data()) {
+    ASSERT_EQ(value, 0);
+  }
+}
+
+TEST(Window, CellAlignedCutOutOfTheMaster)  // NOLINT(readability-function-cognitive-complexity)
+{
+  Lcg rng(3);
+  Grid grid(100, 80, 0.1, -3.0, -2.0, std::int8_t{0});
+  for (auto i = 0; i < 500; ++i) {
+    grid.set(rng.below(100), rng.below(80), static_cast<std::int8_t>(rng.below(101)));
+  }
+  const Grid local = dbcm::window(grid, 1.234, 0.567, 2.0);
+  ASSERT_EQ(local.width(), 20);
+  ASSERT_EQ(local.height(), 20);
+  const auto offset = grid.world_to_cell(local.origin_x() + 0.05, local.origin_y() + 0.05);
+  EXPECT_EQ(offset.x, 32);  // centre cell 42 - 10
+  EXPECT_EQ(offset.y, 15);  // centre cell 25 - 10
+  for (int y = 0; y < 20; ++y) {
+    for (int x = 0; x < 20; ++x) {
+      ASSERT_EQ(local.at(x, y), grid.at(offset.x + x, offset.y + y));
+    }
+  }
+}
+
+TEST(Window, OutsideTheMapIsUnknown)
+{
+  const Grid grid(10, 10, 0.1, 0.0, 0.0, std::int8_t{7});
+  const Grid local = dbcm::window(grid, 0.05, 0.05, 1.0);
+  EXPECT_EQ(local.at(0, 0), dbcm::kUnknown);
+  EXPECT_EQ(local.at(5, 5), 7);
+  EXPECT_EQ(local.at(9, 9), 7);
+  EXPECT_EQ(local.at(4, 5), dbcm::kUnknown);
+}
