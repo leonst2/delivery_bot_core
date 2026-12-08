@@ -334,12 +334,8 @@ def test_cloud_order_and_clock_rewind(monkeypatch):
 
         # Equal timestamps from the two sensors are both accepted.
         same_time = cloud(20, -2.5)
-
-        def publish_same_time():
-            stereo_pub.publish(same_time)
-            return any(grid.data[10 * 20 + 7] > 50 for grid in local)
-
-        spin_until(node, publish_same_time)
+        stereo_pub.publish(same_time)
+        spin_until(node, lambda: any(grid.data[10 * 20 + 7] > 50 for grid in local))
 
         # Observe the rewind even when the clock advances again before the next cloud.
         set_clock(5)
