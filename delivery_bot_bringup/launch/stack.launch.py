@@ -53,9 +53,12 @@ def _stack(context):
     params = [os.path.join(share, 'params', 'common.yaml')]
     if sim:
         params.append(os.path.join(share, 'params', 'sim.yaml'))
-    params.append({'map_path': LaunchConfiguration('map').perform(context)})
+    mapping = LaunchConfiguration('mapping').perform(context)
+    params.append({'map_path': LaunchConfiguration('map').perform(context),
+                   'mapping': 'full' if mapping == 'full' else 'local'})
 
-    disabled = [stage for stage in OPTIONAL_STAGES if LaunchConfiguration(stage).perform(context) != 'true']
+    disabled = [stage for stage in OPTIONAL_STAGES
+                if LaunchConfiguration(stage).perform(context) == 'false']
     stages = select_stages(LaunchConfiguration('localization').perform(context), disabled)
 
     expected = [node.name for _, nodes in stages for node in nodes]
@@ -78,6 +81,7 @@ def generate_launch_description():
         DeclareLaunchArgument('viz', default_value='false', choices=['true', 'false'],
                               description='debug markers (/viz/*) for RViz: viz node, planner and controller markers'),
     ]
-    arguments += [DeclareLaunchArgument(stage, default_value='true', choices=['true', 'false'],
+    arguments += [DeclareLaunchArgument(stage, default_value='true',
+                                        choices=['true', 'false', 'full'] if stage == 'mapping' else ['true', 'false'],
                                         description=f'start the {stage} stage') for stage in OPTIONAL_STAGES]
     return LaunchDescription([*arguments, OpaqueFunction(function=_stack)])

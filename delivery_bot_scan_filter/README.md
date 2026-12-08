@@ -15,6 +15,7 @@ Cleans the LiDAR scans and publishes obstacle points in base_link.
 | `/scan` | `sensor_msgs/LaserScan` | in | `lidar_link` |
 | `/scan/filtered` | `sensor_msgs/LaserScan` (same beams; removed beams are `inf`, or `nan` with `removed_value: nan`) | out | `lidar_link` |
 | `/perception/points` | `sensor_msgs/PointCloud2` (x, y, z, intensity as float32; only kept beams, z = lidar height) | out | `base_link` |
+| `/perception/clearing_points` | `sensor_msgs/PointCloud2` (unmasked no-return endpoints, free-only) | out | `base_link` |
 | `/heartbeat` | `delivery_bot_interfaces/Heartbeat` (WARN when `/scan` is silent for `stale_timeout`, or the lidar TF is missing) | out | |
 
 The lidar pose comes from the direct TF `base_link` -> `lidar_link` on `/tf_static` or `/tf` (only x, y, z and yaw
@@ -24,7 +25,9 @@ rejected.
 ## Pipeline
 
 Every stage can be configured and switched off on its own (`<stage>.enabled`). NaN, infinite and out-of-range beams
-(the scan's own `range_min` / `range_max`) are always dropped.
+are dropped from the hit cloud. Positive infinity and readings at `range_max` denote no return; if unmasked, they
+are published as clearing endpoints at the lesser of `range_max` and the configured `range.max`. NaN, negative
+infinity, out-of-range readings and filtered hits never produce clearing rays.
 
 1. **range**: extra `range.min` / `range.max` on top of the scan's limits.
 2. **masks**: `masks.sectors_deg` = `[start0, end0, start1, end1, ...]`, counter-clockwise, lidar frame, may wrap
