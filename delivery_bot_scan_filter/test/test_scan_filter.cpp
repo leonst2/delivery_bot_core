@@ -355,7 +355,7 @@ TEST(Points, NoReturnRaysExcludeMaskedAndInvalidBeams)
   EXPECT_NEAR(points[1].x, 1.0 + 4.0 * std::cos(2.0), 1e-5);
   EXPECT_NEAR(points[1].y, 2.0 + 4.0 * std::sin(2.0), 1e-5);
   EXPECT_EQ(keep[6], 1);
-  filter.no_return_points({0.0, 1.0, 0.05, kInf}, kPose, ranges, points);
+  filter.no_return_points({0.0, 1.0, 0.05, std::numeric_limits<double>::infinity()}, kPose, ranges, points);
   EXPECT_TRUE(points.empty());
 }
 

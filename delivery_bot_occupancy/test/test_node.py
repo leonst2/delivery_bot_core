@@ -152,7 +152,7 @@ def test_full_mapping_and_save(tmp_path, monkeypatch):
         for _ in range(3):
             previous = local[-1].data[index]
             clearing_pub.publish(cloud)
-            spin_until(node, lambda: local[-1].data[index] < previous)
+            spin_until(node, lambda previous=previous: local[-1].data[index] < previous)
         assert local[-1].data[index] < 50
         endpoint = (0 - round(grid.info.origin.position.y)) * grid.info.width + (8 - round(grid.info.origin.position.x))
         assert 0 <= local[-1].data[endpoint] < 50

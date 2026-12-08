@@ -306,7 +306,7 @@ private:
       return;
     }
     FILE * pgm = fdopen(pgm_fd, "wb");
-    if (!pgm) {
+    if (pgm == nullptr) {
       close(pgm_fd);
       std::remove(pgm_path.c_str());
       response.message = "Cannot open " + pgm_path;
@@ -343,7 +343,7 @@ private:
       return;
     }
     FILE * yaml = fdopen(yaml_fd, "w");
-    if (!yaml) {
+    if (yaml == nullptr) {
       close(yaml_fd);
       std::remove(yaml_temp.c_str());
       std::remove(pgm_path.c_str());
