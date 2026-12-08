@@ -230,8 +230,14 @@ def test_save_requires_observed_global_cells(tmp_path, monkeypatch):
         future = client.call_async(Trigger.Request())
         spin_until(node, future.done)
         assert future.result().success, future.result().message
-        assert pgm_path.read_bytes() != b'previous image'
-        assert yaml_path.read_bytes() != b'previous metadata'
+        assert pgm_path.read_bytes() == b'previous image'
+        metadata = yaml.safe_load(yaml_path.read_bytes())
+        assert metadata['origin'] == [5, 0, 0.0]
+        image = (yaml_path.parent / metadata['image']).read_bytes()
+        header, width_height, max_value, raster = image.split(b'\n', 3)
+        assert (header, width_height, max_value) == (b'P5', b'20 20', b'255')
+        assert len(raster) == 20 * 20
+        assert raster[19 * 20 + 1] == 0
         assert subscription
     finally:
         node.destroy_node()
