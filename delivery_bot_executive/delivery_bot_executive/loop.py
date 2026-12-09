@@ -213,6 +213,14 @@ class GridStepLoop:
         self._request(('goal', goal))
         return self._drain()
 
+    def safety_stop(self, reason: str, now: float) -> list:
+        """The safety supervisor latched a stop (a collision was imminent): the goal fails as BLOCKED at once, after
+        its running plan or step has ended. A pending new goal wins: it releases the latch."""
+        self._now = now
+        if self.goal is not None and self._pending is None:
+            self._request(('fail', f'safety stop: {reason}'))
+        return self._drain()
+
     def cancel(self, now: float) -> list:
         """Cancel the current goal; the loop ends in IDLE once its running plan or step has ended."""
         self._now = now
@@ -378,6 +386,10 @@ class GridStepLoop:
         if self._pending is None:
             return False
         request, self._pending = self._pending, None
+        if request[0] == 'fail':
+            if self.goal is not None:
+                self._finish(Error.BLOCKED, request[1])
+            return True
         if self.goal is not None:
             message = 'pre-empted by a new goal' if request[0] == 'goal' else 'cancelled'
             self._finish(Error.CANCELLED, message, publish=False)
