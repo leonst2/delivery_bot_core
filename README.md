@@ -32,7 +32,7 @@ their card lands; each package README names its card.
 | `delivery_bot_tracker` | Rust | Dynamic obstacle tracking with prediction, see its [README](delivery_bot_tracker/README.md) | #11 |
 | `delivery_bot_map_server` | Python | Own map format, latched `/map`, `LoadMap` *(stub)* | #12 |
 | `delivery_bot_occupancy` | C++ | Occupancy-grid mapping *(stub)* | #13 |
-| `delivery_bot_costmap` | C++ | Layered global and local costmaps *(stub)* | #14 |
+| `delivery_bot_costmap` | C++ | Layered global and rolling local costmaps (static, obstacle, dynamic prediction, inflation) and `/costmap/update`, see its [README](delivery_bot_costmap/README.md) | #14 |
 | `delivery_bot_collision` | C++ | Footprint, exact distance fields, inflation and collision-checking library | #15 |
 | `delivery_bot_geometry` | C++, Rust | SE(2), Reeds-Shepp/Dubins, Ackermann primitives and arc utilities library | #16 |
 | `delivery_bot_planner` | C++, Python | Hybrid-A* planner (PlanPath); smoothing, resampling, step segmentation | #17, #18 |

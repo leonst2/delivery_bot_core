@@ -24,3 +24,7 @@ def test_sim_overlay_enables_sim_time():
 def test_common_params_do_not_set_sim_time():
     for node in load('common.yaml').values():
         assert 'use_sim_time' not in node['ros__parameters']
+
+
+def test_planner_treats_only_lethal_costmap_cells_as_obstacles():
+    assert load('common.yaml')['/planner']['ros__parameters']['occupied_threshold'] == 100

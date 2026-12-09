@@ -2,3 +2,9 @@
 /**:
   ros__parameters:
     heartbeat_period: 0.25  # s, must stay <= 0.5 (heartbeats are required at >= 2 Hz)
+
+# The costmap (#14) marks only real obstacles lethal (100); its inflation is a soft gradient <= 99. The planner's
+# footprint check decides about collisions, so only lethal cells are obstacles for it and the gradient adds path cost.
+/planner:
+  ros__parameters:
+    occupied_threshold: 100
