@@ -96,4 +96,5 @@ conservative. The planner refines the robot's own pose and the goal.
   and the clearance bound against true polygon distances.
 - **Swept checks:** cells placed exactly between two samples, 5 cm walls across the path at any angle, Reeds-Shepp
   paths with cusps, all against dense exact checks every millimetre.
-- **Throughput:** ≥ 1 M checks/s, asserted in optimised builds.
+- **Throughput:** ≥ 1 M checks/s, asserted in optimised builds outside CI (shared runners vary by 4×; the rate is
+  still printed).

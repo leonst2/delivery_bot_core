@@ -86,7 +86,7 @@ the hit at arc length s.
 `colcon test --packages-select delivery_bot_safety`:
 
 - `test_zones.cpp`: stop distance; stop and slow zones straight, on an arc and in reverse; points beside the sweep; no
-  motion; invalid parameters; a timing check (a 360-beam scan in < 1 ms).
+  motion; invalid parameters; a timing check (a 360-beam scan in < 1 ms, asserted outside CI).
 - `test_safety_state.cpp`: forwarding, no scan, slowing, latch until release, refused release, blocked at rest,
   watchdog, clamping.
 - `test_command_gate.cpp`: clamping and the watchdog (#61).
