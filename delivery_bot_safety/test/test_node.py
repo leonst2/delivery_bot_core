@@ -100,6 +100,17 @@ def test_scan_stop_latch_and_release(monkeypatch):
             if states[-1].startswith('STOPPED_LATCHED'):
                 call_release()
 
+    def wait_latched(obstacle_ahead):
+        """The stop zone hit latches only while the robot moves. The odometry can arrive after the scan, and the node
+        then sees the robot at rest and blocks instead (BLOCKED, not latched): resend both until it latches."""
+        deadline = time.monotonic() + 8.0
+        while not states[-1].startswith('STOPPED_LATCHED'):
+            assert time.monotonic() < deadline, f'not latched: {states[-1]}'
+            if states[-1].startswith('BLOCKED'):
+                odom_pub.publish(odom(1.0))
+                scan_pub.publish(scan(obstacle_ahead))
+            rclpy.spin_once(node, timeout_sec=0.05)
+
     try:
         spin_until(node, lambda: release.service_is_ready() and raw_pub.get_subscription_count() > 0
                    and scan_pub.get_subscription_count() > 0 and odom_pub.get_subscription_count() > 0)
@@ -115,7 +126,7 @@ def test_scan_stop_latch_and_release(monkeypatch):
             spin_until(node, lambda: bool(out), timeout=2.0)
             latencies.append(time.monotonic() - t0)
             assert out[-1].speed == 0.0
-            spin_until(node, lambda: states[-1].startswith('STOPPED_LATCHED'))
+            wait_latched(0.2)
             # Latched: the controller's commands don't move the robot, even with the obstacle gone.
             odom_pub.publish(odom(0.0))
             scan_pub.publish(scan())
@@ -133,7 +144,7 @@ def test_scan_stop_latch_and_release(monkeypatch):
         # No release while the obstacle is still right in front.
         drive_clear()
         scan_pub.publish(scan(obstacle_ahead=0.05))
-        spin_until(node, lambda: states[-1].startswith('STOPPED_LATCHED'))
+        wait_latched(0.05)
         odom_pub.publish(odom(0.0))
         rclpy.spin_once(node, timeout_sec=0.05)
         result = call_release()
