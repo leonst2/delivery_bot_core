@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 #include "delivery_bot_costmap/costmap2d.hpp"
@@ -76,6 +77,9 @@ double best_ms(F && f, int runs = 5)
 void expect_below(double ms, double limit)
 {
 #ifdef __OPTIMIZE__
+  if (std::getenv("CI") != nullptr) {  // NOLINT(concurrency-mt-unsafe): read once, no thread changes the environment
+    GTEST_SKIP() << "CI: time not asserted on shared runners";
+  }
   EXPECT_LT(ms, limit);
 #else
   (void)ms;

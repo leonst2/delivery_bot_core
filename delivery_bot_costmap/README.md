@@ -64,7 +64,7 @@ cached. An update copies the cache and re-inflates only the region the observati
 reach. The inflation of a union of obstacles is the maximum of their inflations, so this is exact, which
 `RegionalUpdateMatchesFullRecomputation` checks. The cost of an update depends on the window size, not on the map
 size. The `Performance` gtests print the times. The limits are < 50 ms global (100 × 100 m at 0.1 m, also asserted for
-the city's 0.05 m) and < 5 ms local.
+the city's 0.05 m) and < 5 ms local, asserted in optimised builds outside CI.
 
 ## Parameters
 

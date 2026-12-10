@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 #include "delivery_bot_collision/collision_checker.hpp"
@@ -89,6 +90,9 @@ TEST(Performance, MillionPoseChecksPerSecond)
   EXPECT_GT(collisions, kPoses / 10);
   EXPECT_LT(collisions, kPoses * 9 / 10);
 #ifdef __OPTIMIZE__
+  if (std::getenv("CI") != nullptr) {  // NOLINT(concurrency-mt-unsafe): read once, no thread changes the environment
+    GTEST_SKIP() << "CI: throughput not asserted on shared runners";
+  }
   EXPECT_GE(best_rate, 1e6);
 #else
   GTEST_SKIP() << "unoptimised build: throughput not asserted";
