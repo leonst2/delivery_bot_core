@@ -55,7 +55,7 @@ def cell(message, x, y):
 
 
 def test_update_waits_for_observations(monkeypatch):
-    monkeypatch.setenv('ROS_DOMAIN_ID', '87')
+    monkeypatch.setenv('ROS_DOMAIN_ID', '89')  # unique per node test: colcon runs packages in parallel
     monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
     args = [os.environ['COSTMAP_EXECUTABLE'], '--ros-args', '-p', 'local_size:=2.0', '-p', 'update_timeout:=1.0']
     process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
