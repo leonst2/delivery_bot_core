@@ -195,6 +195,8 @@ class Executive(Node):
             footprint=Footprint(p('footprint.x_min', f.x_min), p('footprint.x_max', f.x_max),
                                 p('footprint.y_min', f.y_min), p('footprint.y_max', f.y_max),
                                 p('footprint.padding', f.padding)),
+            continuous=p('continuous', d.continuous),
+            continuation_offset=p('continuation_offset', d.continuation_offset),
         )
 
     # ---- time --------------------------------------------------------------------------------------------------
@@ -392,10 +394,13 @@ class Executive(Node):
         request.start.header.frame_id = ''  # the current pose
         request.goal = to_pose_stamped(goal.pose, self.map_frame, self.get_clock().now().to_msg())
         request.time_limit = float(self.plan_time_limit)
-        self._plan_request = _ActionRequest(self.plan_client, request, self._on_plan_result)
+        self._plan_request = _ActionRequest(self.plan_client, request, None)
+        self._plan_request.on_result = lambda *args, r=self._plan_request: self._on_plan_result(r, *args)
         self._plan_request.try_send()
 
-    def _on_plan_result(self, accepted, status, result):
+    def _on_plan_result(self, request, accepted, status, result):
+        if request is not self._plan_request:
+            return  # a cancelled lookahead plan, superseded by a newer request
         self._plan_request = None
         if not accepted or status != GoalStatus.STATUS_SUCCEEDED or result is None or result.error_code != 0:
             code = '' if result is None else f' (error {result.error_code})'
@@ -414,10 +419,15 @@ class Executive(Node):
         request.path.poses = [to_pose_stamped(p, self.map_frame, stamp) for p in effect.step.poses]
         request.step_size = float(effect.step_size)
         request.max_speed = float(effect.max_speed)
-        self._step_request = _ActionRequest(self.step_client, request, self._on_step_result)
+        # A replacing step (continuous driving) pre-empts the running goal in the step controller; the replaced goal's
+        # result (cancelled) is not reported to the loop.
+        self._step_request = _ActionRequest(self.step_client, request, None)
+        self._step_request.on_result = lambda *args, r=self._step_request: self._on_step_result(r, *args)
         self._step_request.try_send()
 
-    def _on_step_result(self, accepted, status, result):
+    def _on_step_result(self, request, accepted, status, result):
+        if request is not self._step_request:
+            return
         self._step_request = None
         if accepted and status == GoalStatus.STATUS_SUCCEEDED and result is not None and result.success:
             travelled = abs(float(result.distance_travelled))

@@ -44,6 +44,7 @@ class FakeWorld(Node):
         super().__init__('fake_world')
         self.x = 0.0
         self.block_steps = False
+        self.slow_steps = False  # drive each step at 0.5 m/s; a newer step goal replaces the running one
         self.stopping = False
         self.step_cancelled = threading.Event()
         self.steps = []
@@ -108,6 +109,20 @@ class FakeWorld(Node):
             result.error_code = ExecuteStep.Result.ERROR_CANCELLED
             return result
         start = self.x
+        if self.slow_steps:
+            index = len(self.steps)
+            end = path.poses[-1].pose.position.x
+            while abs(end - self.x) > 1e-9:
+                if len(self.steps) > index or self.stopping:  # replaced by the next step
+                    goal_handle.abort()
+                    result.error_code = ExecuteStep.Result.ERROR_CANCELLED
+                    return result
+                time.sleep(0.01)
+                self.x += max(-0.005, min(0.005, end - self.x))
+            goal_handle.succeed()
+            result.success = True
+            result.distance_travelled = abs(self.x - start)
+            return result
         self.x = path.poses[-1].pose.position.x
         goal_handle.succeed()
         result.success = True
@@ -139,7 +154,11 @@ def ros():
     thread.start()
 
     def add_executive(**kwargs):
-        node = Executive(**kwargs)
+        # The fake world's steps end at once or block, so most tests drive with the halting loop.
+        overrides = list(kwargs.pop('parameter_overrides', []))
+        if not any(p.name == 'continuous' for p in overrides):
+            overrides.append(Parameter('continuous', value=False))
+        node = Executive(parameter_overrides=overrides, **kwargs)
         nodes.append(node)
         executive_executor.add_node(node)
         return node
@@ -277,3 +296,22 @@ def test_state_values_match_the_message():
         assert getattr(S, state.name) == state.value
     for error in Error:
         assert getattr(NavigateToGoal.Result, f'ERROR_{error.name}') == error.value
+
+
+def test_continuous_steps_are_joined_without_halting(ros):
+    world, add, spin_until = ros
+    add(parameter_overrides=[Parameter('continuous', value=True)])
+    world.slow_steps = True
+    handle = navigate(world, spin_until, 2.0)
+    response = result_of(handle, spin_until)
+    assert response.result.success
+    assert world.x == pytest.approx(2.0)
+    spin_until(lambda: world.state_names()[-1:] == ['DONE'])
+    names = world.state_names()
+    assert names.count('HALT') == 2, names  # at the start and at the goal only
+    assert len(world.steps) >= 2
+    assert response.result.steps == len(world.steps)
+    # Every later goal starts where the robot was when it was planned, before the end of the step it replaced.
+    for previous, step in zip(world.steps, world.steps[1:], strict=False):
+        assert step[0] < previous[-1] - 1e-6
+        assert step[-1] > previous[-1] + 0.1

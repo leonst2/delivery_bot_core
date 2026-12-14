@@ -2,6 +2,12 @@
 
 halt -> perceive -> update map -> plan -> yield check -> move one step -> halt ...
 
+Continuous driving (delivery_bot_core#68, ``Config.continuous``): while a step drives, the loop prepares the next one
+with the same checks (perception from after the step started, costmap update, plan, yield check) and sends it as a
+goal that replaces the running step, joined to it by ``continuation_poses``. The robot then doesn't stop between
+steps. Whenever no next step is ready in time (a yield, a failed plan, a cusp, the goal), the running step brakes to
+a stop and the loop goes on through HALT as without continuous driving.
+
 The node feeds events in (goals, odometry, sensor stamps, tracks, the robot pose, action and service results, clock
 ticks) and carries out the effects that come back (publish the state, call the costmap, plan, drive a step, cancel,
 finish a goal). All times are stamps or node-clock times passed in, nothing is random and tracks are visited in id
@@ -12,7 +18,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 import math
 
-from delivery_bot_planner.steps import Pose2, segment_poses, StepPoses
+from delivery_bot_planner.steps import continuation_poses, Pose2, segment_poses, StepPoses
 
 from .yield_check import first_conflict, Footprint, StationaryTracker, step_duration, Track
 
@@ -64,6 +70,8 @@ class Config:
     accel: float = 0.5  # m/s², step duration estimate
     decel: float = 0.5
     footprint: Footprint = field(default_factory=Footprint)
+    continuous: bool = True  # prepare the next step while one drives and join it, instead of halting after each
+    continuation_offset: float = 0.3  # m, max distance between a fresh plan and the running step's end to join them
 
     def __post_init__(self):
         if not self.step_size > 0.0:
@@ -125,6 +133,7 @@ class ExecuteStep:
     step: StepPoses
     max_speed: float
     step_size: float
+    replace: bool = False  # replaces the running step (continuous driving); its result is not reported
 
 
 @dataclass(frozen=True)
@@ -155,11 +164,13 @@ class GridStepLoop:
         self.goal: Goal | None = None
         self._effects: list = []
         self._now = 0.0
+        self._speed = 0.0
         self._pose: Pose2 | None = None
         self._tracks: list[Track] = []
         self._tracks_stamp = -math.inf
         self._stationary = StationaryTracker(config.stationary_speed)
         self._outstanding = None  # 'costmap', 'plan' or 'step' while a request runs
+        self._stale_costmaps = 0  # costmap updates of a dropped lookahead whose results are still to come
         self._pending = None  # ('goal', Goal) or ('cancel',) while waiting for the outstanding request
         self._reset_goal_state()
 
@@ -181,6 +192,9 @@ class GridStepLoop:
         self._plan_length: float | None = None
         self._yield_since: float | None = None
         self._state_since = self._now
+        self._ahead: str | None = None  # lookahead for the next step: 'perceive', 'costmap' or 'plan'
+        self._ahead_after = -math.inf
+        self._ahead_waiting: set[str] = set()
 
     # ---- queries -----------------------------------------------------------------------------------------------
 
@@ -239,6 +253,7 @@ class GridStepLoop:
         return self._drain()
 
     def odom(self, stamp: float, speed: float) -> list:
+        self._speed = speed
         if self.state == State.HALT and not self._halted:
             if abs(speed) < self.config.halt_speed:
                 if self._still_since is None or stamp < self._still_since:
@@ -273,9 +288,19 @@ class GridStepLoop:
         self._tracks_stamp = -math.inf
         self._stationary.clear()
         self._yield_since = None
+        if self._ahead == 'perceive':
+            self._ahead_after = -math.inf
         return self._drain()
 
     def costmap_done(self, ok: bool, message: str = '') -> list:
+        if self._stale_costmaps > 0:  # the update of a dropped lookahead (the service answers in order)
+            self._stale_costmaps -= 1
+            return self._drain()
+        if self._ahead == 'costmap':
+            self._ahead = None
+            if ok:
+                self._ahead_plan()
+            return self._drain()
         if self._outstanding != 'costmap':
             return self._drain()
         self._outstanding = None
@@ -294,6 +319,11 @@ class GridStepLoop:
         return self._drain()
 
     def plan_done(self, result: PlanResult) -> list:
+        if self._ahead == 'plan':
+            self._ahead = None
+            if result.ok:
+                self._join_next_step(result)
+            return self._drain()
         if self._outstanding != 'plan':
             return self._drain()
         self._outstanding = None
@@ -327,6 +357,7 @@ class GridStepLoop:
         if self._outstanding != 'step':
             return self._drain()
         self._outstanding = None
+        self._drop_ahead()
         if self._resolve_pending():
             return self._drain()
         if result.ok and not self._made_progress(result):
@@ -437,6 +468,7 @@ class GridStepLoop:
         elif state == State.MOVE_ONE_STEP:
             self._outstanding = 'step'
             self._effects.append(ExecuteStep(self._step, self.config.max_speed, self.config.step_size))
+            self._arm_ahead()
 
     def _leave_halt(self):
         """HALT is over once the robot has stood still for halt_duration and its pose is known: goal check."""
@@ -454,6 +486,8 @@ class GridStepLoop:
         self._latest[topic] = max(stamp, self._latest.get(topic, -math.inf))
         if self.state == State.PERCEIVE:
             self._advance_perceive()
+        elif self._ahead == 'perceive':
+            self._advance_ahead()
 
     def _advance_perceive(self):
         """Takes every awaited topic whose newest message is from after the halt and newer than the one used last."""
@@ -466,25 +500,93 @@ class GridStepLoop:
             return
         self._enter(State.UPDATE_MAP if self.config.update_costmap else State.PLAN)
 
-    def _yield_check(self):
+    def _crossing_track(self, step: StepPoses) -> Track | None:
+        """The first moving track that crosses ``step`` while the robot drives it (from standstill, a conservative
+        horizon for a joined step too), or None."""
         c = self.config
-        if TRACKS_TOPIC in c.perceive_topics and self._tracks:
-            moving = [t for t in self._tracks
-                      if self._stationary.stationary_for(t.id, self._tracks_stamp) < c.stationary_timeout]
-            length = self._step.end_s - self._step.start_s
-            speed = c.max_speed if c.max_speed > 0.0 else DEFAULT_STEP_SPEED
-            horizon = step_duration(length, speed, c.accel, c.decel) + c.yield_time_margin
-            track = first_conflict(self._step.poses, moving, c.footprint, horizon, c.yield_padding)
-            if track is not None:
-                if self._yield_since is None:
-                    self._yield_since = self._now
-                self.yields += 1
-                waited = self._now - self._yield_since
-                if waited > c.yield_timeout:
-                    self._finish(Error.BLOCKED, f'blocked by track {track.id} for {waited:.1f} s')
-                    return
-                self._enter(State.YIELD, f'track {track.id} crosses the next step')
-                self._enter(State.PERCEIVE)
+        if TRACKS_TOPIC not in c.perceive_topics or not self._tracks:
+            return None
+        moving = [t for t in self._tracks
+                  if self._stationary.stationary_for(t.id, self._tracks_stamp) < c.stationary_timeout]
+        speed = c.max_speed if c.max_speed > 0.0 else DEFAULT_STEP_SPEED
+        horizon = step_duration(step.end_s - step.start_s, speed, c.accel, c.decel) + c.yield_time_margin
+        return first_conflict(step.poses, moving, c.footprint, horizon, c.yield_padding)
+
+    def _yield_check(self):
+        track = self._crossing_track(self._step)
+        if track is not None:
+            if self._yield_since is None:
+                self._yield_since = self._now
+            self.yields += 1
+            waited = self._now - self._yield_since
+            if waited > self.config.yield_timeout:
+                self._finish(Error.BLOCKED, f'blocked by track {track.id} for {waited:.1f} s')
                 return
+            self._enter(State.YIELD, f'track {track.id} crosses the next step')
+            self._enter(State.PERCEIVE)
+            return
         self._yield_since = None
         self._enter(State.MOVE_ONE_STEP)
+
+    # ---- continuous driving: the next step while one drives ----------------------------------------------------
+
+    def _arm_ahead(self):
+        """Starts preparing the next step: perception from after now (the running step's start or join)."""
+        if not self.config.continuous or self._outstanding != 'step':
+            return
+        self._ahead = 'perceive'
+        self._ahead_after = self._now
+        self._ahead_waiting = set(self.config.perceive_topics)
+        self._advance_ahead()
+
+    def _advance_ahead(self):
+        for topic in sorted(self._ahead_waiting):
+            stamp = self._latest.get(topic, -math.inf)
+            if stamp >= self._ahead_after and stamp > self._used.get(topic, -math.inf):
+                self._used[topic] = stamp
+                self._ahead_waiting.discard(topic)
+        if self._ahead_waiting:
+            return
+        if self.config.update_costmap:
+            self._ahead = 'costmap'
+            self._effects.append(UpdateCostmap())
+        else:
+            self._ahead_plan()
+
+    def _ahead_plan(self):
+        if self._outstanding != 'step' or self._pending is not None:
+            return
+        if self._plans > 0:
+            self.replans += 1
+        self._plans += 1
+        self._ahead = 'plan'
+        self._effects.append(Plan(self.goal))
+
+    def _drop_ahead(self):
+        """The running step ended: whatever the lookahead still waits for is no longer needed."""
+        if self._ahead == 'plan':
+            self._effects.append(CancelPlan())
+        elif self._ahead == 'costmap':
+            self._stale_costmaps += 1
+        self._ahead = None
+        self._ahead_waiting = set()
+
+    def _join_next_step(self, result: PlanResult):
+        """Joins the next step to the running one, unless the step has ended, a request is pending, the plan doesn't
+        continue it, or a moving track crosses it. Then the running step stops at its end."""
+        c = self.config
+        if self._outstanding != 'step' or self._pending is not None or self._step is None:
+            return
+        joined = continuation_poses(result.poses, self._step.poses[-1], self._step.direction, c.step_size,
+                                    c.continuation_offset)
+        if joined is None:
+            return
+        step = StepPoses(joined.poses, 0.0, joined.end_s, joined.direction)
+        if self._crossing_track(step) is not None:
+            return
+        self.steps += 1
+        self._step = step
+        self._plan_length = result.length
+        self._publish(f'step {self.steps + 1} joined')
+        self._effects.append(ExecuteStep(step, c.max_speed, joined.end_s, replace=True))
+        self._arm_ahead()
