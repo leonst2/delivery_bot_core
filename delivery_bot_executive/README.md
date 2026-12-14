@@ -1,7 +1,8 @@
 # delivery_bot_executive
 
 Grid-step executive (`NavigateToGoal`): halt → perceive → update map → plan → yield check → move one step, until the
-goal is reached. The mission manager (#22, multi-stop routes) will live here too.
+goal is reached. With `continuous` (default) the next step is prepared and joined while one drives, so the robot only
+halts when no step is ready (#68). The mission manager (#22, multi-stop routes) will live here too.
 
 | | |
 | --- | --- |
@@ -18,7 +19,7 @@ goal is reached. The mission manager (#22, multi-stop routes) will live here too
 | `/goal_pose` | `geometry_msgs/PoseStamped` (in) | Same as a goal without a result (minimap click, sim#18). |
 | `/grid_step/state` | `delivery_bot_interfaces/GridStepState` (out, transient-local) | Every transition, with `step_index` (steps done), `replans`, `yields`, `goal` and `detail`. |
 | `/plan_path` | action `PlanPath` (client) | From the current pose (empty `start.frame_id`) to the goal, every cycle. |
-| `/execute_step` | action `ExecuteStep` (client) | The next `step_size` of the plan. |
+| `/execute_step` | action `ExecuteStep` (client) | The next `step_size` of the plan, or (continuous) a goal that replaces the running step: the rest of it plus the next step. |
 | `/costmap/update` | service `std_srvs/Trigger` (client) | Returns once both costmaps include every observation received before the call (#14). |
 | `/safety/release` | service `std_srvs/Trigger` (client) | Called once per accepted goal to clear a latched safety stop (#20). Skipped if the service isn't there; a refusal is logged. |
 | `/safety/state` | `std_msgs/String` (in, transient-local) | `STOPPED_LATCHED: …` fails the running goal (see below). |
@@ -39,6 +40,18 @@ goal is reached. The mission manager (#22, multi-stop routes) will live here too
 | MOVE_ONE_STEP | `ExecuteStep` finished | HALT; a failed step (or one without progress, see below) counts, FAILED (`ERROR_BLOCKED`) after `max_step_failures` in a row |
 | DONE, FAILED | a new goal | HALT |
 
+- **Continuous driving (#68).** With `continuous`, the loop prepares the next step while MOVE_ONE_STEP drives, with
+  the same checks: every perceived topic with a message stamped after the step started (or was joined), a costmap
+  update, a plan from the robot's current pose, and the yield check (horizon from standstill, so conservative). The
+  next step is then joined by `delivery_bot_planner.steps.continuation_poses`: it starts on the fresh plan where the
+  running step ends, and the `ExecuteStep` goal runs from the robot to its end and replaces the running goal. The step
+  controller continues at the current speed, and the replaced goal's result isn't reported. The state stays
+  MOVE_ONE_STEP (detail `step n joined`), `step_index` counts joined steps, and each lookahead plan counts as a
+  replan. There's no join when the plan leaves the step's end by more than `continuation_offset` (or 0.5 rad), when
+  it reverses there (cusp) or ends there (the goal), when a track would cross it, when a lookahead plan or costmap
+  update fails (not counted as failures), or when a new goal, a cancel or a safety stop is pending. The running step
+  then brakes to its end and the loop goes on through HALT as below. When a step ends while its lookahead still
+  waits, a running plan is cancelled and a costmap update's late answer is skipped.
 - **The step** is `delivery_bot_planner.steps.segment_poses(path, 0, step_size)`. Every plan starts at the robot, so
   the step is the first `step_size` of it, shorter at the end of a direction run and never across a cusp.
 - **The yield check** only runs when `/tracked_obstacles` is perceived. It's conservative: each track's disc
@@ -78,6 +91,8 @@ goal is reached. The mission manager (#22, multi-stop routes) will live here too
 | `stationary_speed`, `stationary_timeout` | 0.1 m/s, 2.0 s | |
 | `yield_timeout`, `yield_padding`, `yield_time_margin` | 30 s, 0.2 m, 1.0 s | |
 | `footprint.{x_min,x_max,y_min,y_max,padding}` | −0.085, 0.575, −0.27, 0.27, 0.05 m | as the planner |
+| `continuous` | true | join the next step while one drives (#68); false halts after every step |
+| `continuation_offset` | 0.3 m | max distance between the fresh plan and the running step's end for a join |
 | `map_frame`, `base_frame` | `map`, `base_link` | |
 | `input_warn_after`, `tick_rate` | 2.0 s, 20 Hz | |
 

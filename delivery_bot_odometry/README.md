@@ -51,7 +51,8 @@ sideways).
    - **Wheel yaw rates:** (1 + s) ω, from the rear differential and from the steering. They count only on straights
      (curvature below `wheel_yaw_max_curvature`), or always when there's no IMU.
    - **Standstill:** both rear wheels slower than `standstill_speed` by every source → a tight zero-velocity update
-     (v = 0, ω = 0). That also calibrates the gyro bias at every halt. The grid-step loop halts every 0.5 m.
+     (v = 0, ω = 0). That also calibrates the gyro bias at every halt. The grid-step loop halts every 0.5 m, or with
+     continuous driving (#68) only where no next step is ready (yields, the goal, cusps).
    - **Steering check:** each front wheel's angle gives its own curvature. If the two differ by more than
      `max_steering_mismatch` (a stalled servo), the steering isn't used, not even to decide "straight".
    - **Gate:** a wheel or gyro measurement whose innovation exceeds `innovation_gate` standard deviations of its
@@ -199,7 +200,8 @@ drive gave 18–62 % before).
   but the estimate doesn't.
 - **Gyro bias in long turns without a halt.** Without a halt or a straight, nothing observes the gyro bias, and the
   simulated IMU's bias random walk is large (placeholder MEMS values). That's why the yaw error peaks at 7.4° on the
-  continuous drive. The grid-step loop halts every 0.5 m, and then the bias stays calibrated.
+  continuous drive. The halting grid-step loop (`continuous:=false`) stops every 0.5 m, and then the bias stays
+  calibrated; with continuous driving (#68) it only stops at yields, cusps and goals.
 - **Clock jumps restart the filter.** A clock jump back restarts it at the origin. A teleport without a clock reset
   (`/sim/reset` keeps the clock) isn't detected: odometry just continues from its last pose, which is correct for
   `odom`. Localization (#8) re-anchors `map → odom`.

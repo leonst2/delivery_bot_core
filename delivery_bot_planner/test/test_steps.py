@@ -5,7 +5,15 @@ import math
 from nav_msgs.msg import Path
 import pytest
 
-from delivery_bot_planner.steps import _to_stamped, arc_lengths, Pose2, runs, segment, segment_poses
+from delivery_bot_planner.steps import (
+    _to_stamped,
+    arc_lengths,
+    continuation_poses,
+    Pose2,
+    runs,
+    segment,
+    segment_poses,
+)
 
 RES = 0.05
 STEP = 0.5
@@ -143,3 +151,55 @@ def test_nav_msgs_wrapper():
     assert last.position.x == pytest.approx(expected.x, abs=1e-12)
     assert 2.0 * math.atan2(last.orientation.z, last.orientation.w) == pytest.approx(expected.yaw, abs=1e-12)
     assert segment(path, 10.0, STEP) is None
+
+
+# ---- continuation_poses (delivery_bot_core#68) ----------------------------------------------------------------------
+
+
+def test_continuation_joins_the_next_step_to_the_running_one():
+    # Plan made 0.2 m into a step that ends at x = 0.5: the next step runs from 0.3 to 0.8 m along the plan.
+    poses = resampled(Pose2(0.2, 0.0, 0.0), [(0.0, 3.0)])
+    c = continuation_poses(poses, Pose2(0.5, 0.0, 0.0), 1, STEP)
+    assert c is not None
+    assert c.next_start_s == pytest.approx(0.3)
+    assert c.end_s == pytest.approx(0.8)
+    assert c.direction == 1
+    assert (c.poses[0].x, c.poses[-1].x) == (pytest.approx(0.2), pytest.approx(1.0))
+    assert arc_lengths(c.poses)[-1] == pytest.approx(0.8)
+
+
+def test_continuation_follows_a_curve_and_tolerates_a_small_offset():
+    poses = resampled(Pose2(0.0, 0.0, 0.0), [(0.0, 0.3), (0.8, 2.0)])
+    end = segment_poses(poses, 0.0, 0.5).poses[-1]
+    shifted = Pose2(end.x - 0.05 * math.sin(end.yaw), end.y + 0.05 * math.cos(end.yaw), end.yaw + 0.05)
+    c = continuation_poses(poses, shifted, 1, STEP)
+    assert c is not None
+    assert c.next_start_s == pytest.approx(0.5, abs=1e-3)
+    assert c.end_s == pytest.approx(1.0, abs=1e-3)
+
+
+def test_continuation_ends_at_the_run_end():
+    poses = resampled(Pose2(0.0, 0.0, 0.0), [(0.0, 0.8)])
+    c = continuation_poses(poses, Pose2(0.5, 0.0, 0.0), 1, STEP)
+    assert c is not None and c.end_s == pytest.approx(0.8)
+    # The plan ends where the running step ends (the goal is there): no next step.
+    assert continuation_poses(poses, Pose2(0.8, 0.0, 0.0), 1, STEP) is None
+
+
+def test_no_continuation_across_a_cusp_or_against_the_direction():
+    poses = resampled(Pose2(0.0, 0.0, 0.0), [(0.0, 0.5), (0.0, -1.0)])
+    assert continuation_poses(poses, Pose2(0.5, 0.0, 0.0), 1, STEP) is None  # the run reverses at the step end
+    reverse = resampled(Pose2(0.0, 0.0, 0.0), [(0.0, -2.0)])
+    assert continuation_poses(reverse, Pose2(-0.5, 0.0, 0.0), 1, STEP) is None
+    c = continuation_poses(reverse, Pose2(-0.5, 0.0, 0.0), -1, STEP)
+    assert c is not None and c.direction == -1 and c.end_s == pytest.approx(1.0)
+
+
+def test_no_continuation_when_the_plan_left_the_step():
+    poses = resampled(Pose2(0.0, 0.0, 0.0), [(0.0, 3.0)])
+    assert continuation_poses(poses, Pose2(0.5, 0.4, 0.0), 1, STEP) is None  # 0.4 m beside the plan
+    assert continuation_poses(poses, Pose2(0.5, 0.0, 1.0), 1, STEP) is None  # heading 1 rad off
+    assert continuation_poses(poses, Pose2(0.5, 0.2, 0.0), 1, STEP, max_offset=0.3) is not None
+    assert continuation_poses([], Pose2(0.0, 0.0, 0.0), 1, STEP) is None
+    with pytest.raises(ValueError):
+        continuation_poses(poses, Pose2(0.5, 0.0, 0.0), 1, 0.0)

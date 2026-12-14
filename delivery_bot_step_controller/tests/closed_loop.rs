@@ -409,3 +409,116 @@ fn tracking_points_follow_the_progress() {
     assert!((closest.x - 0.3).abs() < 1e-9 && closest.y.abs() < 1e-9);
     assert!((preview.x - closest.x - params.curvature_preview).abs() < 1e-9);
 }
+
+/// Continuous driving (delivery_bot_core#68): like the executive, each next step replaces the running one while it
+/// still has `handover` metres to go; the new goal's path runs from the robot's closest point to the end of the next
+/// step. Returns every command and the final controller.
+fn drive_chained(
+    params: &Params,
+    path: &Path,
+    n: usize,
+    handover: f64,
+) -> (Vec<Command>, StepController) {
+    let mut bike = Bicycle::new(path.pose_at(0.0), params);
+    let mut step_end = STEP;
+    let mut controller =
+        StepController::new(params, &sample(path, 0.0, step_end), STEP, 0.0, 0.0).unwrap();
+    let mut commands = Vec::new();
+    let mut sent = 1;
+    for _ in 0..(MAX_CYCLES * n) {
+        let report = controller.report();
+        if sent < n && report.target - report.progress <= handover && !controller.is_done() {
+            let s0 = closest_point(path, bike.pose.position(), 0.0, f64::INFINITY).s;
+            step_end = (step_end + STEP).min(path.length());
+            let previous = controller.commanded_speed();
+            controller = StepController::new(
+                params,
+                &sample(path, s0, step_end),
+                step_end - s0,
+                0.0,
+                controller.steering(),
+            )
+            .unwrap();
+            controller.continue_from(if previous == 0.0 {
+                bike.speed
+            } else {
+                previous
+            });
+            sent += 1;
+        }
+        let command = controller.update(&inputs(&bike), DT);
+        commands.push(command);
+        bike.step(command, DT);
+        if controller.is_done() {
+            break;
+        }
+    }
+    (commands, controller)
+}
+
+#[test]
+fn chained_steps_keep_the_speed() {
+    let params = Params::default();
+    let path = Path::new(
+        Pose2::default(),
+        vec![straight(1.5), Segment::left(1.0, 1.5), straight(1.5)],
+    );
+    let (commands, controller) = drive_chained(&params, &path, 8, 0.3);
+    assert_eq!(controller.phase(), Phase::Done(Outcome::Succeeded));
+    let cruise = params.default_speed;
+    let first_cruise = commands
+        .iter()
+        .position(|c| c.speed >= 0.8 * cruise)
+        .expect("reaches cruise speed");
+    // From the first time at cruise speed until the last step brakes, no step boundary slows the robot down.
+    let last_cruise = commands
+        .iter()
+        .rposition(|c| c.speed >= 0.8 * cruise)
+        .unwrap();
+    for (i, c) in commands[first_cruise..=last_cruise].iter().enumerate() {
+        assert!(c.speed >= 0.8 * cruise, "cycle {}: {c:?}", first_cruise + i);
+    }
+    // The last step still ends with a stop, at the end of the path.
+    assert_eq!(commands.last().unwrap().speed, 0.0);
+    let report = controller.report();
+    assert!((report.progress - report.target).abs() <= params.distance_tolerance);
+}
+
+#[test]
+fn a_replacement_while_braking_drives_on() {
+    let params = Params::default();
+    let path = Path::new(Pose2::default(), vec![straight(3.0)]);
+    // Handed over with 0.1 m left: the first step is braking already; the second accelerates again.
+    let (commands, controller) = drive_chained(&params, &path, 2, 0.1);
+    assert_eq!(controller.phase(), Phase::Done(Outcome::Succeeded));
+    let zero_before_end = commands[..commands.len() - 1]
+        .iter()
+        .skip_while(|c| c.speed == 0.0)
+        .take_while(|c| c.speed > 0.0)
+        .count();
+    let moving = commands.iter().filter(|c| c.speed > 0.0).count();
+    assert_eq!(
+        zero_before_end, moving,
+        "the robot never stopped between the steps"
+    );
+}
+
+#[test]
+fn continuing_needs_a_moving_robot() {
+    let params = Params::default();
+    let path = Path::new(Pose2::default(), vec![Segment::left(1.0, 1.25)]);
+    let mut still = StepController::new(&params, &sample(&path, 0.0, 0.5), STEP, 0.0, 0.0).unwrap();
+    still.continue_from(0.01);
+    assert_eq!(still.phase(), Phase::PreSteer);
+    let mut reversing =
+        StepController::new(&params, &sample(&path, 0.0, 0.5), STEP, 0.0, 0.0).unwrap();
+    reversing.continue_from(-0.4);
+    assert_eq!(reversing.phase(), Phase::PreSteer);
+    let mut moving =
+        StepController::new(&params, &sample(&path, 0.0, 0.5), STEP, 0.0, 0.0).unwrap();
+    moving.continue_from(0.4);
+    assert_eq!(moving.phase(), Phase::Drive);
+    assert!((moving.commanded_speed() - 0.4).abs() < 1e-12);
+    moving.continue_from(5.0); // only before the first update, and capped at the step's speed limit
+    assert!((moving.commanded_speed() - 0.4).abs() < 1e-12);
+}

@@ -583,3 +583,159 @@ def test_config_is_validated():
         Config(step_size=0.0)
     with pytest.raises(ValueError):
         Config(max_replan_failures=0)
+
+
+# ---- continuous driving (delivery_bot_core#68) ----------------------------------------------------------------------
+
+
+def first_step(run, goal=GOAL):
+    """Start, halt, perceive, costmap, plan: the first step drives (from x = 0)."""
+    run.start(goal)
+    run.halt()
+    run.perceive()
+    run.do(run.loop.costmap_done(True))
+    run.do(run.loop.plan_done(straight(run.x, goal.pose.x)))
+    assert run.loop.state == State.MOVE_ONE_STEP
+
+
+def lookahead(run, x, goal_x=3.0, tracks=()):
+    """While the step drives (robot at x): fresh perception, costmap and a plan from x. Returns the new effects."""
+    run.x = x
+    n = len(run.effects)
+    run.perceive(tracks=tracks)
+    run.do(run.loop.costmap_done(True))
+    run.do(run.loop.plan_done(straight(x, goal_x)))
+    return run.effects[n:]
+
+
+def test_the_next_step_is_joined_while_one_drives():
+    run = Run()
+    first_step(run)
+    effects = lookahead(run, 0.2)
+    assert [type(e) for e in effects if not isinstance(e, PublishState)] == [UpdateCostmap, Plan, ExecuteStep]
+    joined = run.last(ExecuteStep)
+    assert joined.replace
+    assert (joined.step.poses[0].x, joined.step.poses[-1].x) == (pytest.approx(0.2), pytest.approx(1.0))
+    assert joined.step_size == pytest.approx(0.8)
+    assert run.loop.steps == 1
+    assert run.loop.state == State.MOVE_ONE_STEP
+    assert State.HALT not in run.states()[1:]
+    # And the one after: joined again from x = 0.7, to the end of the third step at 1.5.
+    lookahead(run, 0.7)
+    assert run.last(ExecuteStep).step.poses[-1].x == pytest.approx(1.5)
+    assert run.loop.steps == 2
+    assert run.loop.replans == 2
+    # Without a further join the running step stops at its end: HALT as usual.
+    run.x = 1.5
+    run.do(run.loop.pose(Pose2(1.5, 0.0, 0.0)))
+    run.do(run.loop.step_done(StepResult(True, travelled=0.8)))
+    assert run.loop.state == State.HALT
+    assert run.loop.steps == 3
+    assert run.loop.distance_remaining() == pytest.approx(1.5)
+
+
+def test_lookahead_needs_perception_from_after_the_step_started():
+    run = Run()
+    first_step(run)
+    n = len(run.effects)
+    run.do(run.loop.input(SCAN, run.t - 0.1))  # from before the step started
+    run.do(run.loop.input(STEREO, run.t - 0.1))
+    run.do(run.loop.obstacles(run.t - 0.1, []))
+    assert not any(isinstance(e, UpdateCostmap) for e in run.effects[n:])
+
+
+def test_continuous_off_halts_after_every_step():
+    run = Run(continuous=False)
+    first_step(run)
+    n = len(run.effects)
+    run.perceive()
+    assert not any(isinstance(e, (UpdateCostmap, Plan)) for e in run.effects[n:])
+
+
+def test_a_crossing_track_stops_the_chain():
+    run = Run()
+    first_step(run)
+    crossing = Track(7, 1.0, -1.5, 0.0, 1.0, 0.3)  # walks across x = 1 within the horizon
+    effects = lookahead(run, 0.2, tracks=[crossing])
+    assert not any(isinstance(e, ExecuteStep) for e in effects)
+    assert run.loop.yields == 0  # counted by the yield check after the halt, not here
+    run.do(run.loop.step_done(StepResult(True, travelled=0.5)))
+    assert run.loop.state == State.HALT
+
+
+def test_a_failed_lookahead_plan_stops_the_chain_without_counting():
+    run = Run()
+    first_step(run)
+    run.x = 0.2
+    run.perceive()
+    run.do(run.loop.costmap_done(True))
+    run.do(run.loop.plan_done(PlanResult(False, message='no path')))
+    assert run.last(ExecuteStep).replace is False
+    run.do(run.loop.step_done(StepResult(True, travelled=0.5)))
+    assert run.loop.state == State.HALT
+    assert run.loop.goal is not None
+
+
+def test_no_join_when_the_goal_is_inside_the_running_step():
+    goal = Goal(Pose2(0.5, 0.0, 0.0), 0.0, handle='near')
+    run = Run()
+    first_step(run, goal)
+    effects = lookahead(run, 0.2, goal_x=0.5)
+    assert not any(isinstance(e, ExecuteStep) for e in effects)
+
+
+def test_a_step_ending_during_the_lookahead_plan_cancels_it():
+    run = Run()
+    first_step(run)
+    run.x = 0.2
+    run.perceive()
+    run.do(run.loop.costmap_done(True))
+    assert run.last(Plan)
+    out = run.do(run.loop.step_done(StepResult(True, travelled=0.5)))
+    assert any(isinstance(e, CancelPlan) for e in out)
+    assert run.loop.state == State.HALT
+    # The cancelled plan's result is not a failure of the next cycle.
+    run.do(run.loop.plan_done(PlanResult(False, message='cancelled')))
+    assert run.loop.state == State.HALT
+    run.x = 0.5
+    run.cycle()
+    assert run.loop.goal is not None and run.loop.steps == 2
+
+
+def test_a_step_ending_during_the_lookahead_costmap_skips_its_result():
+    run = Run()
+    first_step(run)
+    run.x = 0.2
+    run.perceive()  # lookahead costmap update requested
+    run.do(run.loop.step_done(StepResult(True, travelled=0.5)))
+    run.do(run.loop.pose(Pose2(0.5, 0.0, 0.0)))
+    run.halt()
+    run.perceive()  # the cycle's own costmap update
+    assert run.loop.state == State.UPDATE_MAP
+    run.do(run.loop.costmap_done(False, 'stale lookahead result'))  # answers the lookahead's call first
+    assert run.loop.state == State.UPDATE_MAP
+    run.do(run.loop.costmap_done(True))
+    assert run.loop.state == State.PLAN
+
+
+def test_a_new_goal_during_the_lookahead_is_not_joined():
+    run = Run()
+    first_step(run)
+    run.x = 0.2
+    run.perceive()
+    run.do(run.loop.costmap_done(True))
+    out = run.do(run.loop.start(Goal(Pose2(-2.0, 0.0, 0.0), 0.0, handle='g2'), run.t))
+    assert any(isinstance(e, CancelStep) for e in out)
+    run.do(run.loop.plan_done(straight(0.2, 3.0)))
+    assert not run.last(ExecuteStep).replace
+
+
+def test_continuous_run_is_deterministic():
+    def chain():
+        run = Run()
+        first_step(run)
+        for x in (0.2, 0.7, 1.2):
+            lookahead(run, x)
+        return run.effects
+
+    assert chain() == chain()

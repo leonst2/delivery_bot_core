@@ -1,6 +1,7 @@
 # delivery_bot_step_controller
 
-Step controller (`ExecuteStep` action): drives exactly one grid step along the planned path and stops.
+Step controller (`ExecuteStep` action): drives exactly one grid step along the planned path and stops, unless the
+next step replaces it on the way (continuous driving, #68).
 
 | | |
 | --- | --- |
@@ -30,10 +31,14 @@ pre-empts the running one, which ends as `ERROR_CANCELLED`.
 | `ERROR_INVALID_PATH` | < 2 poses, NaN, a cusp, yaws that don't fit the motion, no `frame_id`, `step_size` ≤ 0 |
 | `ERROR_TRACKING_LOST` | Cross-track error > 0.3 m, or the pose or `/odom` older than 0.2 s |
 | `ERROR_TIMEOUT` | Longer than `timeout_factor` × nominal duration + `timeout_extra` |
-| `ERROR_CANCELLED` | Cancel request or pre-emption |
+| `ERROR_CANCELLED` | Cancel request or pre-emption (a replacing goal) |
 
 Every step ends with zero speed commands until the robot stands still (at most `stop_timeout`), whatever the
-outcome. `distance_travelled` (result and feedback) is the odometry distance driven in the step, and
+outcome, unless a new goal replaces it first. A replacing goal that arrives while the robot drives forward (or
+backward, in the new step's direction) faster than `stopped_speed` starts its drive phase at that speed, without
+pre-steering: the replaced step's last drive command, or the measured speed if it was braking already. The robot
+then doesn't stop between steps (#68); the executive sends such a goal as the rest of the running step plus the
+next one. `distance_travelled` (result and feedback) is the odometry distance driven in the step, and
 `final_cross_track_error` is signed (+ = left of the path). `ERROR_SAFETY_STOP` is not produced yet (#20).
 
 ## How it works
@@ -42,7 +47,8 @@ outcome. `distance_travelled` (result and feedback) is the odometry distance dri
    constant-curvature segment (curvature = Δyaw / arc length, from the chord and Δyaw). On the planner's 5 cm arcs
    that rebuilds the arcs exactly, and the crate's exact closest point and tracking errors work on it.
 2. **Pre-steer.** Speed 0 until the steering command has reached its start value (from the last step's command,
-   at most 7 rad/s), so the first centimetres aren't driven with the wrong steering.
+   at most 7 rad/s), so the first centimetres aren't driven with the wrong steering. Skipped when a replacing goal
+   continues a moving robot.
 3. **Drive.** Every cycle: progress and errors from the closest point; steering from the law below, clamped to
    ±21.4° (atan(wheelbase / R_min)) and slew-limited to 7 rad/s; speed from a trapezoidal profile:
    min(max, previous + a·dt, max(sqrt(2·d·remaining), creep)).
@@ -90,6 +96,9 @@ and arc, and an S-curve. It checks cross-track RMS < 0.05 m, every step's progre
 0.05 m of 0.5 m, a zero command at the end of each step, and |δ| ≤ 21.4° and |Δδ| ≤ 7 rad/s × dt on every
 cycle. It also covers starting 0.1 m / 5° off the path, pre-steering, a short path, stopping short and creeping on,
 pushes off the path, a blocked robot (timeout), cancel and lost inputs, and bit-identical commands on two runs.
+Continuous driving: steps replaced 0.3 m before their end keep the speed at ≥ 80 % of the cruise speed over a straight,
+an arc and a straight, a replacement while braking drives on without stopping, and only a moving robot skips
+pre-steering.
 
 ## In the simulation
 

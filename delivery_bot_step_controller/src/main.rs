@@ -230,7 +230,7 @@ async fn execute(
             )
             .map_err(|err| err.to_string())
         };
-        let controller = match built {
+        let mut controller = match built {
             Ok(controller) => controller,
             Err(err) => {
                 drop(st);
@@ -241,8 +241,17 @@ async fn execute(
                 });
             }
         };
-        // A new goal pre-empts the running one; its task reports it as cancelled.
+        // A new goal pre-empts the running one; its task reports it as cancelled. A replacement while the robot drives
+        // continues at the current speed (continuous driving, delivery_bot_core#68): the replaced step's drive
+        // command, or the measured speed when it was already braking to a stop.
         if let Some(mut previous) = st.active.take() {
+            let commanded = previous.controller.commanded_speed();
+            let measured = st.odom.as_ref().map_or(0.0, |odom| odom.speed);
+            controller.continue_from(if commanded == 0.0 {
+                measured
+            } else {
+                commanded
+            });
             previous.finish(Outcome::Cancelled);
         }
         st.next_id += 1;

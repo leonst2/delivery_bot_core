@@ -1,7 +1,8 @@
 """Step segmentation of planned paths (delivery_bot_core#18).
 
 The executive (delivery_bot_core#21) cuts the next ``step_size`` arc off the planned path with :func:`segment` and
-hands it to ``ExecuteStep``. It relies on how the planner resamples a path: the poses are spaced uniformly within each
+hands it to ``ExecuteStep``. While a step drives, :func:`continuation_poses` joins the next step to it
+(delivery_bot_core#68). It relies on how the planner resamples a path: the poses are spaced uniformly within each
 direction run, the yaw is the robot heading, and at a cusp (direction change) the pose appears twice, once as the end
 of one run and once as the start of the next.
 """
@@ -112,6 +113,60 @@ def segment_poses(poses: list[Pose2], start_s: float, step_size: float) -> StepP
     inner = [poses[k] for k in range(run.first, run.last + 1) if start_s < s[k] < end_s]
     out = [_interpolate(poses, s, run, start_s), *inner, _interpolate(poses, s, run, end_s)]
     return StepPoses(out, start_s, end_s, run.direction)
+
+
+@dataclass(frozen=True)
+class Continuation:
+    """The goal that replaces a running step (continuous driving, delivery_bot_core#68): the fresh plan from the
+    robot's pose (s = 0) to the end of the next step, which starts where the running step ends."""
+
+    poses: list[Pose2]
+    next_start_s: float  # m, arc length along the fresh plan where the running step ends and the next step begins
+    end_s: float  # m, ... where the next step ends; the goal's path is end_s long
+    direction: int  # +1 forward, -1 reverse
+
+
+def _project(poses: list[Pose2], s: list[float], run: Run, x: float, y: float) -> tuple[float, float]:
+    """(arc length, distance) of the point of ``run`` closest to (x, y); ties keep the first segment."""
+    best_s, best_d = run.start_s, math.inf
+    for k in range(run.first, run.last):
+        a, b = poses[k], poses[k + 1]
+        dx, dy = b.x - a.x, b.y - a.y
+        length2 = dx * dx + dy * dy
+        t = 0.0 if length2 == 0.0 else min(max(((x - a.x) * dx + (y - a.y) * dy) / length2, 0.0), 1.0)
+        d = math.hypot(x - (a.x + t * dx), y - (a.y + t * dy))
+        if d < best_d:
+            best_s, best_d = s[k] + t * (s[k + 1] - s[k]), d
+    return best_s, best_d
+
+
+def continuation_poses(poses: list[Pose2], step_end: Pose2, direction: int, step_size: float,
+                       max_offset: float = 0.3, max_heading_error: float = 0.5) -> Continuation | None:
+    """The next step joined to the running one, on a plan made from the robot's pose while it drives.
+
+    ``step_end`` is the end pose of the running step and ``direction`` its direction. The next step begins at the
+    point of the plan's first run closest to ``step_end`` and is ``step_size`` long, or shorter at the end of the
+    run. Returns None (the robot then stops at the end of the running step, as without continuous driving) when the
+    plan leaves ``step_end`` by more than ``max_offset`` m or ``max_heading_error`` rad, when its first run goes the
+    other way, or when the run ends at ``step_end`` (the goal or a cusp is there).
+    """
+    if not step_size > 0.0:
+        raise ValueError('step_size must be > 0')
+    s = arc_lengths(poses)
+    path_runs = runs(poses, s)
+    if not path_runs or path_runs[0].start_s > END_TOLERANCE or path_runs[0].direction != direction:
+        return None
+    run = path_runs[0]
+    next_start, offset = _project(poses, s, run, step_end.x, step_end.y)
+    if offset > max_offset or run.end_s - next_start < END_TOLERANCE:
+        return None
+    heading = _interpolate(poses, s, run, next_start).yaw
+    if abs(_angle_diff(heading, step_end.yaw)) > max_heading_error:
+        return None
+    step = segment_poses(poses, 0.0, next_start + step_size)
+    if step is None:
+        return None
+    return Continuation(step.poses, next_start, step.end_s, step.direction)
 
 
 def _to_pose2(stamped: PoseStamped) -> Pose2:
