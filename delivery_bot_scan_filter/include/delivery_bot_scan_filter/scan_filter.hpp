@@ -1,6 +1,6 @@
 // LiDAR scan cleaning (delivery_bot_core#9): plain C++ without ROS dependencies, so the node and the tests share it.
-// A scan goes through five independent stages, each of which can be switched off: range limits, angular masks,
-// footprint mask, median spike filter and isolated-point removal. The result is a keep flag per beam.
+// A scan goes through six independent stages, each of which can be switched off: range limits, angular masks,
+// footprint mask, ground hits, median spike filter and isolated-point removal. The result is a keep flag per beam.
 
 #ifndef DELIVERY_BOT_SCAN_FILTER_SCAN_FILTER_HPP_
 #define DELIVERY_BOT_SCAN_FILTER_SCAN_FILTER_HPP_
@@ -45,6 +45,12 @@ struct ScanFilterParams
   Rectangle footprint;
   double footprint_padding{0.05};
 
+  // A tilted robot tilts the scan plane, and beams hit the ground (delivery_bot_core#69). A return whose height above
+  // the ground under base_link, with the base's roll and pitch applied, is below `ground_min_height` is ground. The
+  // default is the lower edge of the static map's obstacle band, so a 0.05 m curb is ground too (it is drivable).
+  double ground_min_height{0.08};
+  bool ground_enabled{true};  // next to median_enabled: no padding between the two flags
+
   // A beam is a spike when it differs from the median of the valid beams in its window by more than
   // median_abs + median_rel * median.
   bool median_enabled{true};
@@ -69,13 +75,16 @@ struct ScanGeometry
   double range_max{0.0};
 };
 
-/// Pose of the lidar in base_link, projected to the plane (z is only used for the point cloud).
+/// Pose of the lidar in base_link, projected to the plane (z is used for the point cloud and the ground stage), and
+/// the tilt of base_link against gravity (rad, roll about x, pitch about y: positive pitch = nose down).
 struct SensorPose
 {
   double x{0.0};
   double y{0.0};
   double z{0.0};
   double yaw{0.0};
+  double base_roll{0.0};
+  double base_pitch{0.0};
 };
 
 struct Point

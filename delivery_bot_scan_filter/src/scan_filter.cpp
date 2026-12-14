@@ -58,7 +58,7 @@ void ScanFilter::set_params(ScanFilterParams params)
   }
   if (
     params.median_abs < 0.0 || params.median_rel < 0.0 || params.isolation_distance < 0.0 ||
-    params.isolation_scale < 0.0 || params.footprint_padding < 0.0) {
+    params.isolation_scale < 0.0 || params.footprint_padding < 0.0 || !std::isfinite(params.ground_min_height)) {
     throw std::invalid_argument("tolerances and padding must not be negative");
   }
   params_ = std::move(params);
@@ -75,6 +75,11 @@ void ScanFilter::apply(
   const double sin_yaw = std::sin(pose.yaw);
   const Rectangle & box = params_.footprint;
   const double pad = params_.footprint_padding;
+  // Height of a base_link point above the ground under base_link: the z row of Ry(pitch) * Rx(roll).
+  const double height_x = -std::sin(pose.base_pitch);
+  const double height_y = std::cos(pose.base_pitch) * std::sin(pose.base_roll);
+  const double height_z = std::cos(pose.base_pitch) * std::cos(pose.base_roll);
+  const bool check_ground = params_.ground_enabled;
 
   for (std::size_t i = 0; i < count; ++i) {
     const auto range = static_cast<double>(ranges[i]);
@@ -94,14 +99,21 @@ void ScanFilter::apply(
       alive_[i] = 0;
       continue;
     }
-    if (params_.footprint_enabled) {
-      const double lx = range * std::cos(angle);
-      const double ly = range * std::sin(angle);
-      const double x = pose.x + cos_yaw * lx - sin_yaw * ly;
-      const double y = pose.y + sin_yaw * lx + cos_yaw * ly;
-      if (x >= box.x_min - pad && x <= box.x_max + pad && y >= box.y_min - pad && y <= box.y_max + pad) {
-        alive_[i] = 0;
-      }
+    if (!params_.footprint_enabled && !check_ground) {
+      continue;
+    }
+    const double lx = range * std::cos(angle);
+    const double ly = range * std::sin(angle);
+    const double x = pose.x + cos_yaw * lx - sin_yaw * ly;
+    const double y = pose.y + sin_yaw * lx + cos_yaw * ly;
+    if (
+      params_.footprint_enabled && x >= box.x_min - pad && x <= box.x_max + pad && y >= box.y_min - pad &&
+      y <= box.y_max + pad) {
+      alive_[i] = 0;
+      continue;
+    }
+    if (check_ground && height_x * x + height_y * y + height_z * pose.z < params_.ground_min_height) {
+      alive_[i] = 0;
     }
   }
 

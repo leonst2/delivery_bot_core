@@ -8,6 +8,7 @@
 #include <limits>
 #include <random>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "delivery_bot_scan_filter/scan_filter.hpp"
@@ -33,6 +34,7 @@ dbs::ScanFilterParams all_off()
   p.range_enabled = false;
   p.masks_enabled = false;
   p.footprint_enabled = false;
+  p.ground_enabled = false;
   p.median_enabled = false;
   p.isolation_enabled = false;
   return p;
@@ -218,6 +220,109 @@ TEST(Footprint, DisabledKeepsEverything)
 {
   const std::vector<float> ranges = uniform(0.2F);
   EXPECT_EQ(kept(run(all_off(), ranges)), 360);
+}
+
+namespace
+{
+
+// The lidar of a base tilted by roll / pitch (deg), mounted as in the URDF.
+dbs::SensorPose tilted(double roll_deg, double pitch_deg)
+{
+  dbs::SensorPose pose = kPose;
+  pose.base_roll = roll_deg * kPi / 180.0;
+  pose.base_pitch = pitch_deg * kPi / 180.0;
+  return pose;
+}
+
+// Height above the ground of the point `range` along beam i (level mount, yaw 0, as kPose).
+double hit_height(const dbs::SensorPose & pose, int beam, double range)
+{
+  const dbs::ScanGeometry g = full_circle();
+  const double angle = g.angle_min + beam * g.angle_increment;
+  const double x = pose.x + range * std::cos(angle);
+  const double y = pose.y + range * std::sin(angle);
+  return -std::sin(pose.base_pitch) * x + std::cos(pose.base_pitch) * std::sin(pose.base_roll) * y +
+         std::cos(pose.base_pitch) * std::cos(pose.base_roll) * pose.z;
+}
+
+// Ranges of a flat, endless floor seen by the tilted lidar (inf where a beam doesn't come down within range_max).
+std::vector<float> floor_scan(const dbs::SensorPose & pose)
+{
+  const dbs::ScanGeometry g = full_circle();
+  std::vector<float> ranges(360, kInf);
+  for (int i = 0; i < 360; ++i) {
+    const double h0 = hit_height(pose, i, 0.0);
+    const double slope = hit_height(pose, i, 1.0) - h0;  // height change per metre along the beam
+    if (slope < 0.0 && -h0 / slope < g.range_max) {
+      ranges[static_cast<std::size_t>(i)] = static_cast<float>(-h0 / slope);
+    }
+  }
+  return ranges;
+}
+
+dbs::ScanFilterParams ground_only()
+{
+  dbs::ScanFilterParams p = all_off();
+  p.ground_enabled = true;
+  return p;
+}
+
+}  // namespace
+
+TEST(Ground, LevelBaseKeepsEverything)
+{
+  EXPECT_EQ(kept(run(ground_only(), room())), 360);
+  EXPECT_EQ(kept(run(dbs::ScanFilterParams{}, room(), tilted(0.0, 0.0))), 360);
+}
+
+// Card: a tilt of a few degrees makes the floor an obstacle; the stage removes every floor hit.
+TEST(Ground, FloorHitsOfATiltedBaseAreRemoved)
+{
+  for (const auto & [roll, pitch] :
+       std::vector<std::pair<double, double>>{{0.0, 3.0}, {0.0, 5.0}, {3.0, 0.0}, {-3.0, 0.0}, {2.0, 4.0}}) {
+    const dbs::SensorPose pose = tilted(roll, pitch);
+    const std::vector<float> ranges = floor_scan(pose);
+    const int hits = static_cast<int>(std::count_if(ranges.begin(), ranges.end(), [](float r) { return r < kInf; }));
+    ASSERT_GT(hits, 0) << "roll " << roll << " pitch " << pitch;
+    EXPECT_EQ(kept(run(all_off(), ranges, pose)), hits);  // the stage off: the floor is an obstacle
+    EXPECT_EQ(kept(run(ground_only(), ranges, pose)), 0) << "roll " << roll << " pitch " << pitch;
+    EXPECT_EQ(kept(run(dbs::ScanFilterParams{}, ranges, pose)), 0);
+  }
+}
+
+// A 5 deg nose-down base hits the floor ahead at about 5.4 m; a wall in front of that is still an obstacle.
+TEST(Ground, WallsAndLowObstaclesSurvive)
+{
+  const dbs::SensorPose pose = tilted(0.0, 5.0);
+  const int ahead = static_cast<int>(beam_at_deg(0));
+  std::vector<float> ranges = floor_scan(pose);
+  ranges[beam_at_deg(0)] = 3.0F;  // a wall at 3 m: the beam meets it about 0.21 m above the ground
+  ASSERT_GT(hit_height(pose, ahead, 3.0), 0.15);
+  EXPECT_EQ(run(ground_only(), ranges, pose)[beam_at_deg(0)], 1);
+
+  // Where the beam is 0.12 m above the ground (a low box) it is kept; at 0.05 m (a curb) it is ground.
+  const double s = std::sin(pose.base_pitch);
+  const double c = std::cos(pose.base_pitch);
+  const auto range_at_height = [&](double h) { return static_cast<float>((c * pose.z - h) / s - pose.x); };
+  ranges[beam_at_deg(0)] = range_at_height(0.12);
+  EXPECT_EQ(run(ground_only(), ranges, pose)[beam_at_deg(0)], 1);
+  ranges[beam_at_deg(0)] = range_at_height(0.05);
+  EXPECT_EQ(run(ground_only(), ranges, pose)[beam_at_deg(0)], 0);
+}
+
+TEST(Ground, MinimumHeightIsConfigurable)
+{
+  const dbs::SensorPose pose = tilted(0.0, 5.0);
+  std::vector<float> ranges = uniform(kInf);
+  const double s = std::sin(pose.base_pitch);
+  const double c = std::cos(pose.base_pitch);
+  ranges[beam_at_deg(0)] = static_cast<float>((c * pose.z - 0.12) / s - pose.x);  // 0.12 m above the ground
+  dbs::ScanFilterParams p = ground_only();
+  EXPECT_EQ(run(p, ranges, pose)[beam_at_deg(0)], 1);
+  p.ground_min_height = 0.15;
+  EXPECT_EQ(run(p, ranges, pose)[beam_at_deg(0)], 0);
+  p.ground_enabled = false;
+  EXPECT_EQ(run(p, ranges, pose)[beam_at_deg(0)], 1);
 }
 
 TEST(Median, RemovesSpikesButKeepsSlopes)
