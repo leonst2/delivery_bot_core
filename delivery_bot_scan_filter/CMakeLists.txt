@@ -8,12 +8,13 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(delivery_bot_interfaces REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(tf2_msgs REQUIRED)
 
 # Plain C++ library without ROS dependencies: the node and the tests use the same code.
-add_library(${PROJECT_NAME} STATIC src/scan_filter.cpp)
+add_library(${PROJECT_NAME} STATIC src/scan_filter.cpp src/tilt_estimator.cpp)
 target_include_directories(${PROJECT_NAME} PUBLIC include)
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
 
@@ -27,7 +28,7 @@ endif()
 
 add_executable(scan_filter src/scan_filter_node.cpp)
 target_link_libraries(scan_filter ${PROJECT_NAME} rclcpp::rclcpp ${delivery_bot_interfaces_TARGETS}
-  ${sensor_msgs_TARGETS} ${tf2_msgs_TARGETS})
+  ${nav_msgs_TARGETS} ${sensor_msgs_TARGETS} ${tf2_msgs_TARGETS})
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(scan_filter PRIVATE -Wall -Wextra -Wpedantic ${DELIVERY_BOT_SCAN_FILTER_FP_FLAGS})
 endif()
@@ -38,7 +39,7 @@ install(PROGRAMS scripts/synthetic_scan.py DESTINATION lib/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
 
-  ament_add_gtest(test_${PROJECT_NAME} test/test_scan_filter.cpp)
+  ament_add_gtest(test_${PROJECT_NAME} test/test_scan_filter.cpp test/test_tilt_estimator.cpp)
   target_link_libraries(test_${PROJECT_NAME} ${PROJECT_NAME})
   target_compile_options(test_${PROJECT_NAME} PRIVATE ${DELIVERY_BOT_SCAN_FILTER_FP_FLAGS})
 endif()
