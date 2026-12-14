@@ -3,6 +3,10 @@
 //! The controller is a pure state machine: [`StepController::update`] takes the current pose (in the path's frame),
 //! the odometry pose and speed, and the time since the last call, and returns the command. The node calls it at the
 //! control rate; the tests call it against a bicycle model. Same inputs, same commands.
+//!
+//! Continuous driving (delivery_bot_core#68): the executive sends the next step while the current one still drives,
+//! as a replacing goal. [`StepController::continue_from`] then starts the new step at the current speed, without
+//! pre-steering, so the robot doesn't stop between steps. Without a further step the profile brakes to 0 as usual.
 
 use delivery_bot_geometry::{tracking_error, Pose2};
 
@@ -146,6 +150,31 @@ impl StepController {
             cross_track_squares: 0.0,
             cross_track_samples: 0,
         })
+    }
+
+    /// Continues a moving robot: starts the drive phase at `speed` (signed, m/s; the replaced step's speed) instead
+    /// of 0, without pre-steering. Does nothing when the robot is (nearly) still, moves against this step's
+    /// direction, or the step has begun already: then the step starts from standstill as usual.
+    pub fn continue_from(&mut self, speed: f64) {
+        let along = self.direction * speed;
+        if self.phase == Phase::PreSteer
+            && self.elapsed == 0.0
+            && along.is_finite()
+            && along > self.params.stopped_speed
+        {
+            self.speed = along.min(self.limits.max_speed);
+            self.phase = Phase::Drive;
+        }
+    }
+
+    /// The signed speed of the last drive command; 0 outside the drive phase.
+    #[must_use]
+    pub fn commanded_speed(&self) -> f64 {
+        if self.phase == Phase::Drive {
+            self.direction * self.speed
+        } else {
+            0.0
+        }
     }
 
     #[must_use]
