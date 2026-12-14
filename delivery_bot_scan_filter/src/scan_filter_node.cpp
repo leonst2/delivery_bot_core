@@ -1,5 +1,6 @@
 // Cleans the LiDAR scans and publishes obstacle points in base_link (delivery_bot_core#9).
-// /scan -> /scan/filtered (same frame) and /perception/points (PointCloud2 in base_link).
+// /scan -> /scan/filtered (same frame) and /perception/points (PointCloud2 in base_link). /imu and /odom give the
+// base's roll and pitch for the ground stage (delivery_bot_core#69).
 
 #include <chrono>
 #include <cmath>
@@ -10,23 +11,33 @@
 #include <vector>
 
 #include <delivery_bot_interfaces/msg/heartbeat.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
 
 #include "delivery_bot_scan_filter/scan_filter.hpp"
+#include "delivery_bot_scan_filter/tilt_estimator.hpp"
 
 namespace delivery_bot_scan_filter
 {
 
 using delivery_bot_interfaces::msg::Heartbeat;
+using nav_msgs::msg::Odometry;
+using sensor_msgs::msg::Imu;
 using sensor_msgs::msg::LaserScan;
 using sensor_msgs::msg::PointCloud2;
 using sensor_msgs::msg::PointField;
 
 constexpr double kDegToRad = 0.017453292519943295;
+
+double to_seconds(const builtin_interfaces::msg::Time & stamp)
+{
+  return static_cast<double>(stamp.sec) + 1e-9 * static_cast<double>(stamp.nanosec);
+}
 
 class ScanFilterNode : public rclcpp::Node
 {
@@ -46,6 +57,16 @@ public:
     fallback_pose_.yaw = declare_parameter("lidar_fallback_yaw", 0.0);
 
     filter_.set_params(read_filter_params());
+    TiltEstimatorParams tilt;
+    tilt.tau = declare_parameter("tilt.tau", tilt.tau);
+    tilt.accel_gate = declare_parameter("tilt.accel_gate", tilt.accel_gate);
+    tilt.odom_accel_tau = declare_parameter("tilt.odom_accel_tau", tilt.odom_accel_tau);
+    tilt.quiet_accel = declare_parameter("tilt.quiet_accel", tilt.quiet_accel);
+    tilt.jerk_gate = declare_parameter("tilt.jerk_gate", tilt.jerk_gate);
+    tilt.quiet_hold = declare_parameter("tilt.quiet_hold", tilt.quiet_hold);
+    tilt_.set_params(tilt);
+    // Without /imu for this long (steady clock) the ground stage assumes a level base.
+    imu_timeout_ = declare_parameter("tilt.imu_timeout", 0.5);
 
     tf_subscription_ = create_subscription<tf2_msgs::msg::TFMessage>(
       "/tf", 100, [this](const tf2_msgs::msg::TFMessage & message) { on_tf(message); });
@@ -56,6 +77,9 @@ public:
     points_publisher_ = create_publisher<PointCloud2>("/perception/points", 10);
     clearing_publisher_ = create_publisher<PointCloud2>("/perception/clearing_points", 10);
     heartbeat_publisher_ = create_publisher<Heartbeat>("/heartbeat", 10);
+    imu_subscription_ =
+      create_subscription<Imu>("/imu", rclcpp::SensorDataQoS(), [this](const Imu & imu) { on_imu(imu); });
+    odom_subscription_ = create_subscription<Odometry>("/odom", 10, [this](const Odometry & odom) { on_odom(odom); });
     scan_subscription_ = create_subscription<LaserScan>(
       "/scan", rclcpp::SensorDataQoS(), [this](const LaserScan & scan) { on_scan(scan); });
     last_scan_ = std::chrono::steady_clock::now();
@@ -89,6 +113,9 @@ private:
     p.footprint.y_max = declare_parameter("footprint.y_max", p.footprint.y_max);
     p.footprint_padding = declare_parameter("footprint.padding", p.footprint_padding);
 
+    p.ground_enabled = declare_parameter("ground.enabled", p.ground_enabled);
+    p.ground_min_height = declare_parameter("ground.min_height", p.ground_min_height);
+
     p.median_enabled = declare_parameter("median.enabled", p.median_enabled);
     p.median_window = static_cast<int>(declare_parameter("median.window", static_cast<int64_t>(p.median_window)));
     p.median_abs = declare_parameter("median.abs_threshold", p.median_abs);
@@ -120,6 +147,27 @@ private:
     }
   }
 
+  void on_imu(const Imu & imu)
+  {
+    const auto & w = imu.angular_velocity;
+    const auto & a = imu.linear_acceleration;
+    tilt_.update_imu(to_seconds(imu.header.stamp), {w.x, w.y, w.z}, {a.x, a.y, a.z});
+    last_imu_ = std::chrono::steady_clock::now();
+    imu_received_ = true;
+  }
+
+  void on_odom(const Odometry & odom)
+  {
+    tilt_.update_odom(to_seconds(odom.header.stamp), odom.twist.twist.linear.x, odom.twist.twist.angular.z);
+  }
+
+  /// True while the tilt estimate is fed by a live /imu.
+  bool tilt_live() const
+  {
+    return imu_received_ && tilt_.initialized() &&
+           std::chrono::duration<double>(std::chrono::steady_clock::now() - last_imu_).count() <= imu_timeout_;
+  }
+
   void on_scan(const LaserScan & scan)  // NOLINT(readability-function-cognitive-complexity)
   {
     received_ = true;
@@ -142,7 +190,11 @@ private:
       RCLCPP_WARN_ONCE(
         get_logger(), "No TF %s -> lidar_link yet, using the lidar_fallback_* parameters", base_frame_.c_str());
     }
-    const SensorPose pose = tf_found_ ? pose_ : fallback_pose_;
+    SensorPose pose = tf_found_ ? pose_ : fallback_pose_;
+    if (tilt_live()) {
+      pose.base_roll = tilt_.roll();
+      pose.base_pitch = tilt_.pitch();
+    }
     filter_.apply(geometry, pose, scan.ranges, keep_);
     LaserScan filtered = scan;
     const float removed =
@@ -207,11 +259,18 @@ private:
     } else if (received_ && !tf_found_) {
       message.status = Heartbeat::WARN;
       message.detail = "no TF to the lidar, using the fallback pose";
+    } else if (received_ && filter_.params().ground_enabled && !tilt_live()) {
+      message.status = Heartbeat::WARN;
+      message.detail = "no /imu, assuming a level base for the ground filter";
     }
     heartbeat_publisher_->publish(message);
   }
 
   ScanFilter filter_;
+  TiltEstimator tilt_;
+  double imu_timeout_{0.5};
+  bool imu_received_{false};
+  std::chrono::steady_clock::time_point last_imu_;
   std::string base_frame_;
   double stale_timeout_{2.0};
   bool removed_as_nan_{false};
@@ -224,6 +283,8 @@ private:
   std::vector<Point> points_;
 
   rclcpp::Subscription<LaserScan>::SharedPtr scan_subscription_;
+  rclcpp::Subscription<Imu>::SharedPtr imu_subscription_;
+  rclcpp::Subscription<Odometry>::SharedPtr odom_subscription_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_subscription_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_static_subscription_;
   rclcpp::Publisher<LaserScan>::SharedPtr scan_publisher_;
