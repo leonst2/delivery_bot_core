@@ -64,6 +64,7 @@ class FakeWorld(Node):
                      cancel_callback=lambda _: CancelResponse.ACCEPT)
         self.create_service(Trigger, '/costmap/update', self._update, callback_group=group)
         self.releases = 0
+        self.planned_goal = None
         self.create_service(Trigger, '/safety/release', self._release, callback_group=group)
         self.nav = ActionClient(self, NavigateToGoal, '/navigate_to_goal', callback_group=group)
 
@@ -94,6 +95,10 @@ class FakeWorld(Node):
         result.path.header.frame_id = 'map'
         result.path.poses = [pose_stamped(self.x + (goal_x - self.x) * i / n, 0.0) for i in range(n + 1)]
         result.length = abs(goal_x - self.x)
+        # Like the planner: the route to an unchanged goal is kept (delivery_bot_core#67).
+        result.reused = goal_x == self.planned_goal
+        result.replan_reason = '' if result.reused else 'first plan'
+        self.planned_goal = goal_x
         goal_handle.succeed()
         return result
 
@@ -200,7 +205,7 @@ def test_drives_to_the_goal_step_by_step(ros):
     assert handle.accepted
     response = result_of(handle, spin_until)
     result = response.result
-    assert (result.success, result.error_code, result.steps, result.replans) == (True, 0, 3, 2)
+    assert (result.success, result.error_code, result.steps, result.replans) == (True, 0, 3, 0)
     assert world.x == pytest.approx(1.2)
     assert [round(s[-1] - s[0], 6) for s in world.steps] == [0.5, 0.5, 0.2]
     cycle = ['HALT', 'PERCEIVE', 'UPDATE_MAP', 'PLAN', 'MOVE_ONE_STEP']

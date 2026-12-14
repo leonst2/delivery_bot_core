@@ -15,5 +15,7 @@ float32 length         # m, travelled arc length of path
 float32 max_curvature  # 1/m, max |steering curvature| along path
 float32 min_clearance  # m, lower bound of the footprint's distance to the nearest obstacle along path
 uint8 error_code       # one of the ERROR_ constants above
+bool reused            # the previous path to the same goal was kept (joined from the start), no search
+string replan_reason   # why there was a search (empty when reused): first plan, goal changed, off the path, ...
 ---
 uint32 expanded_nodes

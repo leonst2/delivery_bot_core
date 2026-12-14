@@ -63,9 +63,14 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   primitives, so the search itself never makes short runs.
 - **Determinism:** the open list is ordered by (f, h, insertion order), no hash-table order reaches the result, and
   everything is built with `-ffp-contract=off`: the same inputs give a byte-identical path, on ARM64 and x86_64.
-- **Re-plans:** if the goal is unchanged and the robot is within 0.3 m and 15° of the previous path, the node joins
-  the robot's pose to that path 1.5–5 m ahead (short cusp-free Reeds-Shepp curve) and keeps the rest, if it is still
-  collision-free on the current map. Otherwise it plans from scratch.
+- **Re-plans (the route is planned once per goal, delivery_bot_core#67):** if the goal is unchanged and the robot is
+  within 0.3 m and 15° of the previous path, the node joins the robot's pose to that path 1.5–5 m ahead (short
+  cusp-free Reeds-Shepp curve, never past the next cusp or the goal) and keeps the rest unchanged: a kept path isn't
+  smoothed again, so the route doesn't drift. Only its first `reuse.check_window` m are collision-checked on the
+  current map; obstacles further on are checked once the robot gets close. A map update alone doesn't drop the
+  route. Otherwise it searches from scratch. The result says which: `reused`, or `replan_reason` (`first plan`,
+  `goal changed`, `off the path (d m, a deg)`, `blocked d m ahead`, `at a cusp`, `at the goal`, `no join`), and the
+  node logs every search with its reason.
 
 ## Post-processing
 
@@ -105,6 +110,7 @@ Hybrid-A* over (x, y, heading bin, driving direction):
 | `goal_xy_tolerance`, `goal_yaw_tolerance` | 0.2 m, 0.1 rad | |
 | `min_run_length` | 0.25 m | shortest direction run of a path (> the step controller's 0.05 m tolerance, ≤ one primitive) |
 | `smooth.enabled`, `smooth.window`, `smooth.passes` | true, 24, 3 | smoothing |
+| `reuse.check_window` | 5.0 m | stretch of a kept route that must be collision-free (from the robot) |
 
 ## Tests and tuning
 

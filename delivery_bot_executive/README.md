@@ -17,7 +17,7 @@ halts when no step is ready (#68). The mission manager (#22, multi-stop routes) 
 | --- | --- | --- |
 | `/navigate_to_goal` | action `delivery_bot_interfaces/NavigateToGoal` (server) | Goal in `map` (or an empty frame). `goal_tolerance` 0 = the parameter. Feedback: the state and `distance_remaining`. |
 | `/goal_pose` | `geometry_msgs/PoseStamped` (in) | Same as a goal without a result (minimap click, sim#18). |
-| `/grid_step/state` | `delivery_bot_interfaces/GridStepState` (out, transient-local) | Every transition, with `step_index` (steps done), `replans`, `yields`, `goal` and `detail`. |
+| `/grid_step/state` | `delivery_bot_interfaces/GridStepState` (out, transient-local) | Every transition, with `step_index` (steps done), `replans`, `yields`, `goal` and `detail`. A replan's reason is in the `detail` of the state after it (`replanned: blocked 2.3 m ahead`). |
 | `/plan_path` | action `PlanPath` (client) | From the current pose (empty `start.frame_id`) to the goal, every cycle. |
 | `/execute_step` | action `ExecuteStep` (client) | The next `step_size` of the plan, or (continuous) a goal that replaces the running step: the rest of it plus the next step. |
 | `/costmap/update` | service `std_srvs/Trigger` (client) | Returns once both costmaps include every observation received before the call (#14). |
@@ -46,12 +46,15 @@ halts when no step is ready (#68). The mission manager (#22, multi-stop routes) 
   next step is then joined by `delivery_bot_planner.steps.continuation_poses`: it starts on the fresh plan where the
   running step ends, and the `ExecuteStep` goal runs from the robot to its end and replaces the running goal. The step
   controller continues at the current speed, and the replaced goal's result isn't reported. The state stays
-  MOVE_ONE_STEP (detail `step n joined`), `step_index` counts joined steps, and each lookahead plan counts as a
-  replan. There's no join when the plan leaves the step's end by more than `continuation_offset` (or 0.5 rad), when
+  MOVE_ONE_STEP (detail `step n joined`), and `step_index` counts joined steps. There's no join when the plan leaves the step's end by more than `continuation_offset` (or 0.5 rad), when
   it reverses there (cusp) or ends there (the goal), when a track would cross it, when a lookahead plan or costmap
   update fails (not counted as failures), or when a new goal, a cancel or a safety stop is pending. The running step
   then brakes to its end and the loop goes on through HALT as below. When a step ends while its lookahead still
   waits, a running plan is cancelled and a costmap update's late answer is skipped.
+- **Replans:** every cycle (and every lookahead) asks the planner, but the planner keeps the goal's route unless
+  something calls for a search (delivery_bot_core#67). `replans` counts the searches after the goal's first plan,
+  failed ones included, and not the plans that kept the route (`PlanPath` result `reused`). A search's
+  `replan_reason` is logged and shown in the next state's `detail`.
 - **The step** is `delivery_bot_planner.steps.segment_poses(path, 0, step_size)`. Every plan starts at the robot, so
   the step is the first `step_size` of it, shorter at the end of a direction run and never across a cusp.
 - **The yield check** only runs when `/tracked_obstacles` is perceived. It's conservative: each track's disc

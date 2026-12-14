@@ -229,6 +229,50 @@ TEST_F(PlannerNodeTest, StartsFromTheCurrentPose)
   EXPECT_NEAR(2.0 * std::atan2(first.orientation.z, first.orientation.w), 0.5, 1e-9);
 }
 
+// delivery_bot_core#67: the route is kept across map updates (the costmap republishes on every update) and only
+// searched again for a reason, which the result names.
+TEST_F(PlannerNodeTest, KeepsTheRouteAndNamesTheReasonForASearch)
+{
+  publish_map_and_wait();
+  PlanPath::Goal goal;
+  goal.start = pose("map", 3.0, 3.0, 0.0);
+  goal.goal = pose("map", 16.0, 3.0, 0.0);
+  const auto first = plan(goal);
+  ASSERT_EQ(first.code, rclcpp_action::ResultCode::SUCCEEDED);
+  EXPECT_FALSE(first.result->reused);
+  EXPECT_EQ(first.result->replan_reason, "first plan");
+
+  // The same map again (as after every costmap update), the robot 1 m on: the route is kept.
+  map_publisher_->publish(map());
+  std::this_thread::sleep_for(300ms);
+  const auto & on_route = first.result->path.poses[20].pose;  // 1 m along at 0.05 m spacing
+  goal.start = pose("map", on_route.position.x, on_route.position.y, 0.0);
+  const auto second = plan(goal);
+  ASSERT_EQ(second.code, rclcpp_action::ResultCode::SUCCEEDED);
+  EXPECT_TRUE(second.result->reused) << second.result->replan_reason;
+  EXPECT_TRUE(second.result->replan_reason.empty());
+
+  // An obstacle on the route 2 m ahead: a search around it, and why.
+  nav_msgs::msg::OccupancyGrid blocked = map();
+  for (std::size_t y = 25; y < 36; ++y) {
+    for (std::size_t x = 60; x < 64; ++x) {
+      blocked.data[y * 200 + x] = 100;
+    }
+  }
+  map_publisher_->publish(blocked);
+  std::this_thread::sleep_for(300ms);
+  const auto third = plan(goal);
+  ASSERT_EQ(third.code, rclcpp_action::ResultCode::SUCCEEDED);
+  EXPECT_FALSE(third.result->reused);
+  EXPECT_EQ(third.result->replan_reason.rfind("blocked ", 0), 0U) << third.result->replan_reason;
+
+  // A new goal.
+  goal.goal = pose("map", 16.0, 16.0, 0.0);
+  const auto fourth = plan(goal);
+  EXPECT_FALSE(fourth.result->reused);
+  EXPECT_EQ(fourth.result->replan_reason, "goal changed");
+}
+
 TEST_F(PlannerNodeTest, RejectsGoalsInOtherFrames)
 {
   publish_map_and_wait();

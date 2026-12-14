@@ -1,5 +1,7 @@
 """Every transition of the grid-step loop, with scripted events instead of ROS."""
 
+import dataclasses
+
 import pytest
 
 from delivery_bot_executive.loop import (
@@ -739,3 +741,57 @@ def test_continuous_run_is_deterministic():
         return run.effects
 
     assert chain() == chain()
+
+
+# ---- replans (delivery_bot_core#67) ---------------------------------------------------------------------------------
+
+
+def reused(result: PlanResult) -> PlanResult:
+    return dataclasses.replace(result, reused=True)
+
+
+def test_a_kept_route_is_not_a_replan():
+    run = Run(continuous=False)
+    run.start()
+    run.cycle()  # first plan
+    for _ in range(3):
+        run.halt()
+        run.perceive()
+        run.do(run.loop.costmap_done(True))
+        run.do(run.loop.plan_done(reused(straight(run.x, 3.0))))
+        run.step_ok()
+    assert (run.loop.steps, run.loop.replans) == (4, 0)
+    assert not any('replanned' in e.detail for e in run.effects if isinstance(e, PublishState))
+
+
+def test_a_search_is_a_replan_and_shows_its_reason():
+    run = Run(continuous=False)
+    run.start()
+    run.cycle()
+    run.halt()
+    run.perceive()
+    run.do(run.loop.costmap_done(True))
+    run.do(run.loop.plan_done(dataclasses.replace(straight(run.x, 3.0), reason='blocked 2.3 m ahead')))
+    assert run.loop.replans == 1
+    published = run.last(PublishState)
+    assert (published.state, published.detail) == (State.MOVE_ONE_STEP, 'replanned: blocked 2.3 m ahead')
+    assert published.replans == 1
+    run.step_ok()
+    assert 'replanned' not in run.last(PublishState).detail  # shown once
+
+
+def test_the_lookahead_counts_only_searches():
+    run = Run()
+    first_step(run)
+    run.x = 0.2
+    run.perceive()
+    run.do(run.loop.costmap_done(True))
+    run.do(run.loop.plan_done(reused(straight(0.2, 3.0))))
+    assert (run.loop.steps, run.loop.replans) == (1, 0)
+    assert run.last(PublishState).detail == 'step 2 joined'
+    run.x = 0.7
+    run.perceive()
+    run.do(run.loop.costmap_done(True))
+    run.do(run.loop.plan_done(dataclasses.replace(straight(0.7, 3.0), reason='off the path (0.40 m, 3 deg)')))
+    assert (run.loop.steps, run.loop.replans) == (2, 1)
+    assert run.last(PublishState).detail == 'step 3 joined; replanned: off the path (0.40 m, 3 deg)'

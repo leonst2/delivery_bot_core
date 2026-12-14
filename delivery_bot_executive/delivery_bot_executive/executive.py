@@ -408,7 +408,10 @@ class Executive(Node):
             self._run(self.loop.plan_done(gs.PlanResult(False, message=message)))
             return
         poses = [to_pose2(p.pose) for p in result.path.poses]
-        self._run(self.loop.plan_done(gs.PlanResult(True, poses, float(result.length))))
+        if not result.reused:
+            self.get_logger().info(f'planner searched: {result.replan_reason or "no reason given"}')
+        self._run(self.loop.plan_done(gs.PlanResult(True, poses, float(result.length), reused=bool(result.reused),
+                                                    reason=str(result.replan_reason))))
 
     def _send_step(self, effect: gs.ExecuteStep):
         request = ExecuteStep.Goal()
