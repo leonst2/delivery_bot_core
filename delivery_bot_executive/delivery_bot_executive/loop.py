@@ -97,6 +97,8 @@ class PlanResult:
     poses: list[Pose2] = field(default_factory=list)
     length: float = 0.0
     message: str = ''
+    reused: bool = False  # the planner kept the route to this goal (no search, delivery_bot_core#67)
+    reason: str = ''  # why it searched, when not reused
 
 
 @dataclass(frozen=True)
@@ -179,6 +181,7 @@ class GridStepLoop:
         self.replans = 0
         self.yields = 0
         self._plans = 0
+        self._replan_note = ''
         self._plan_failures = 0
         self._map_failures = 0
         self._step_failures = 0
@@ -321,14 +324,16 @@ class GridStepLoop:
     def plan_done(self, result: PlanResult) -> list:
         if self._ahead == 'plan':
             self._ahead = None
+            replan = self._count_plan(result)
             if result.ok:
-                self._join_next_step(result)
+                self._join_next_step(result, replan)
             return self._drain()
         if self._outstanding != 'plan':
             return self._drain()
         self._outstanding = None
         if self._resolve_pending():
             return self._drain()
+        replan = self._count_plan(result)
         if not result.ok:
             self._plan_failures += 1
             detail = f'planning failed ({self._plan_failures}/{self.config.max_replan_failures}): {result.message}'
@@ -338,6 +343,7 @@ class GridStepLoop:
                 self._enter(State.HALT, detail)
             return self._drain()
         self._plan_failures = 0
+        self._replan_note = replan  # shown with the next state (MOVE_ONE_STEP or YIELD)
         self._plan_length = result.length
         try:
             step = segment_poses(result.poses, 0.0, self.config.step_size)
@@ -394,6 +400,9 @@ class GridStepLoop:
         return effects
 
     def _publish(self, detail=''):
+        if self._replan_note:
+            detail = f'{detail}; {self._replan_note}' if detail else self._replan_note
+            self._replan_note = ''
         self._effects.append(PublishState(self.state, detail, self.steps, self.replans, self.yields, self.goal))
 
     def _request(self, request):
@@ -459,9 +468,6 @@ class GridStepLoop:
             self._outstanding = 'costmap'
             self._effects.append(UpdateCostmap())
         elif state == State.PLAN:
-            if self._plans > 0:
-                self.replans += 1
-            self._plans += 1
             self._plan_length = None
             self._outstanding = 'plan'
             self._effects.append(Plan(self.goal))
@@ -556,9 +562,6 @@ class GridStepLoop:
     def _ahead_plan(self):
         if self._outstanding != 'step' or self._pending is not None:
             return
-        if self._plans > 0:
-            self.replans += 1
-        self._plans += 1
         self._ahead = 'plan'
         self._effects.append(Plan(self.goal))
 
@@ -571,7 +574,17 @@ class GridStepLoop:
         self._ahead = None
         self._ahead_waiting = set()
 
-    def _join_next_step(self, result: PlanResult):
+    def _count_plan(self, result: PlanResult) -> str:
+        """Counts a plan result (failed searches too). Returns the detail for a replan, a search after the goal's
+        first plan, else ''. Plans that keep the route (``reused``) aren't replans (delivery_bot_core#67)."""
+        first = self._plans == 0
+        self._plans += 1
+        if first or result.reused:
+            return ''
+        self.replans += 1
+        return f'replanned: {result.reason or "search"}'
+
+    def _join_next_step(self, result: PlanResult, replan: str = ''):
         """Joins the next step to the running one, unless the step has ended, a request is pending, the plan doesn't
         continue it, or a moving track crosses it. Then the running step stops at its end."""
         c = self.config
@@ -587,6 +600,6 @@ class GridStepLoop:
         self.steps += 1
         self._step = step
         self._plan_length = result.length
-        self._publish(f'step {self.steps + 1} joined')
+        self._publish(f'step {self.steps + 1} joined' + (f'; {replan}' if replan else ''))
         self._effects.append(ExecuteStep(step, c.max_speed, joined.end_s, replace=True))
         self._arm_ahead()
