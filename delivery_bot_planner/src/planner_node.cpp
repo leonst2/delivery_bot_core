@@ -78,6 +78,7 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
   p.goal_xy_tolerance = declare_parameter("goal_xy_tolerance", p.goal_xy_tolerance);
   p.goal_yaw_tolerance = declare_parameter("goal_yaw_tolerance", p.goal_yaw_tolerance);
   p.min_run_length = declare_parameter("min_run_length", p.min_run_length);
+  reuse_params_.check_window = declare_parameter("reuse.check_window", reuse_params_.check_window);
   smooth_enabled_ = declare_parameter("smooth.enabled", smooth_enabled_);
   viz_ = declare_parameter("viz", viz_);
   smooth_params_.window =
@@ -132,7 +133,7 @@ void PlannerNode::on_map(const nav_msgs::msg::OccupancyGrid & map)
     auto checker =
       std::make_shared<const dbc::CollisionChecker>(std::move(grid), footprint_params_.make(), checker_params_);
     planner_ = std::make_shared<HybridAStar>(checker, planner_params_);
-    last_path_.reset();
+    // last_path_ stays: the costmap republishes on every update, and the next request checks the route against it.
     map_problem_ = false;
     map_status_ = "map " + std::to_string(info.width) + " x " + std::to_string(info.height) + " at " +
                   std::to_string(info.resolution) + " m";
@@ -297,19 +298,23 @@ std::uint8_t PlannerNode::check_request(const Snapshot & snap, const PlanPath::G
 
 PlanResult PlannerNode::search(
   const Snapshot & snap, const dbg::Pose2 & target, const std::shared_ptr<GoalHandle> & goal_handle,
-  std::chrono::steady_clock::time_point started) const
+  std::chrono::steady_clock::time_point started, std::string & replan_reason) const
 {
   const dbg::Pose2 start = snap.start.value_or(dbg::Pose2{});
-  // Fast path: the previous plan to the same goal still fits.
-  if (snap.previous_path) {
-    if (auto reused = reuse_previous(*snap.planner, *snap.previous_path, snap.previous_goal, start, target)) {
-      PlanResult result;
-      result.error = PlanError::kNone;
-      result.cost = snap.planner->path_cost(*reused);
-      result.path = std::move(*reused);
-      return result;
-    }
+  // Fast path: the route to the same goal still fits close ahead (delivery_bot_core#67).
+  ReuseResult reuse =
+    snap.previous_path
+      ? reuse_previous(*snap.planner, *snap.previous_path, snap.previous_goal, start, target, reuse_params_)
+      : ReuseResult{std::nullopt, "first plan"};
+  if (reuse.path) {
+    replan_reason.clear();
+    PlanResult result;
+    result.error = PlanError::kNone;
+    result.cost = snap.planner->path_cost(*reuse.path);
+    result.path = std::move(*reuse.path);
+    return result;
   }
+  replan_reason = reuse.reason;
   const auto goal = goal_handle->get_goal();
   const double time_limit = goal->time_limit > 0.0F ? goal->time_limit : default_time_limit_;
   PlanLimits limits;
@@ -348,7 +353,14 @@ void PlannerNode::execute(const std::shared_ptr<GoalHandle> & goal_handle)
     return;
   }
   const dbg::Pose2 target = to_pose(goal->goal.pose);
-  const PlanResult planned = search(snap, target, goal_handle, started);
+  std::string replan_reason;
+  const PlanResult planned = search(snap, target, goal_handle, started, replan_reason);
+  const bool reused = replan_reason.empty();
+  result->reused = reused;
+  result->replan_reason = replan_reason;
+  if (!reused) {
+    RCLCPP_INFO(get_logger(), "PlanPath: full search (%s)", replan_reason.c_str());
+  }
   publish_tree(planned, snap.start.value_or(dbg::Pose2{}), target);
   if (planned.error == PlanError::kCancelled) {
     result->error_code = PlanPath::Result::ERROR_NO_PATH;
@@ -359,24 +371,25 @@ void PlannerNode::execute(const std::shared_ptr<GoalHandle> & goal_handle)
     finish(static_cast<std::uint8_t>(planned.error));
     return;
   }
-  dbg::Path path = post_process(snap, planned, *result);
+  dbg::Path path = post_process(snap, planned, reused, *result);
   plan_publisher_->publish(result->path);
   {
+    // Kept even if the map changed meanwhile: the next request checks it against the newest map.
     const std::lock_guard<std::mutex> lock(state_mutex_);
-    if (planner_ == snap.planner) {  // still the same map
-      last_path_ = std::move(path);
-      last_goal_ = target;
-    }
+    last_path_ = std::move(path);
+    last_goal_ = target;
   }
   finish(PlanPath::Result::ERROR_NONE);
 }
 
-dbg::Path PlannerNode::post_process(const Snapshot & snap, const PlanResult & planned, PlanPath::Result & result) const
+dbg::Path PlannerNode::post_process(
+  const Snapshot & snap, const PlanResult & planned, bool reused, PlanPath::Result & result) const
 {
   const HybridAStar & planner = *snap.planner;
   const auto started = std::chrono::steady_clock::now();
   dbg::Path path = planned.path;
-  if (smooth_enabled_) {
+  // A reused route was smoothed when it was searched; smoothing it again would move it a little on every request.
+  if (smooth_enabled_ && !reused) {
     dbg::Path smoothed = smooth(planner, planned.path, smooth_params_);
     if (validate(
           planner.checker(), smoothed, planner.params().motion.min_turning_radius, planner.params().min_run_length)) {

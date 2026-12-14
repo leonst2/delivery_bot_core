@@ -24,6 +24,7 @@
 #include "delivery_bot_geometry/path.hpp"
 #include "delivery_bot_geometry/se2.hpp"
 #include "delivery_bot_planner/hybrid_astar.hpp"
+#include "delivery_bot_planner/replan.hpp"
 #include "delivery_bot_planner/planar_tf.hpp"
 #include "delivery_bot_planner/planner_params.hpp"
 #include "delivery_bot_planner/smoothing.hpp"
@@ -54,13 +55,15 @@ private:
 
   [[nodiscard]] Snapshot snapshot(const PlanPath::Goal & goal);
   [[nodiscard]] std::uint8_t check_request(const Snapshot & snap, const PlanPath::Goal & goal) const;
+  /// The reused previous path (`replan_reason` empty) or a fresh search (`replan_reason` says why).
   [[nodiscard]] PlanResult search(
     const Snapshot & snap, const delivery_bot_geometry::Pose2 & target, const std::shared_ptr<GoalHandle> & goal_handle,
-    std::chrono::steady_clock::time_point started) const;
+    std::chrono::steady_clock::time_point started, std::string & replan_reason) const;
   void execute(const std::shared_ptr<GoalHandle> & goal_handle);
   /// Smooths and validates a found path, fills the result from it and logs its metrics; returns the final path.
+  /// Smooths a searched path (a reused one is smooth already) and fills the result's metrics.
   delivery_bot_geometry::Path post_process(
-    const Snapshot & snap, const PlanResult & planned, PlanPath::Result & result) const;
+    const Snapshot & snap, const PlanResult & planned, bool reused, PlanPath::Result & result) const;
   [[nodiscard]] nav_msgs::msg::Path to_message(const delivery_bot_geometry::Path & path) const;
   /// viz: the search tree of a search (not of a reused path) on /viz/planner/search_tree (delivery_bot_core#6).
   void publish_tree(
@@ -94,7 +97,10 @@ private:
   bool map_problem_{false};
   PlanarTf tf_;
   // The last successful plan, for fast re-plans to the same goal.
+  // The route to the current goal (delivery_bot_core#67): kept across map updates; reuse_previous checks it against
+  // each new map.
   std::optional<delivery_bot_geometry::Path> last_path_;
+  ReuseParams reuse_params_;
   delivery_bot_geometry::Pose2 last_goal_;
 
   std::mutex plan_mutex_;  // one search at a time
