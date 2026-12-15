@@ -14,6 +14,9 @@ setup(
         # Static maps (map.pgm + map.yaml), exported from delivery_bot_sim (Tools > City > Export Occupancy Map).
         ('share/' + package_name + '/maps/city', sorted(glob('maps/city/*.*'))),
         ('share/' + package_name + '/maps/city/tiles', sorted(glob('maps/city/tiles/*.*'))),
+        # Chunked map of the Augsburg section (delivery_bot_core#73): index, coarse map and 50 m chunks.
+        ('share/' + package_name + '/maps/augsburg', sorted(glob('maps/augsburg/*.*'))),
+        ('share/' + package_name + '/maps/augsburg/chunks', sorted(glob('maps/augsburg/chunks/*.*'))),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

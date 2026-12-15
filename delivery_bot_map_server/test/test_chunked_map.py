@@ -1,0 +1,188 @@
+"""Chunked static map (delivery_bot_core#73): index, active set, hysteresis, window and corner fill."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+
+from delivery_bot_map_server.chunked_map import chunk_name, ChunkedMap, ChunkTracker, is_chunked, load_index
+from delivery_bot_map_server.map_data import downsample, MapData, save_map
+
+AUGSBURG = Path(__file__).resolve().parent.parent / 'maps' / 'augsburg'
+
+# A 3 x 4 chunk test map: chunks 4 x 4 cells at 0.5 m (2 m), coarse 1 m (factor 2).
+ROWS, COLS, N, RES, COARSE_RES, ORIGIN = 3, 4, 4, 0.5, 1.0, (-3.0, -1.0)
+
+
+def value(row, col):
+    """Each chunk is filled with a value that identifies it: occupied if (row + col) is odd, else free."""
+    return 100 if (row + col) % 2 else 0
+
+
+def write_map(directory, missing=(), coarse_shape=None):
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'chunks').mkdir(exist_ok=True)
+    names = []
+    full = np.full((ROWS * N, COLS * N), -1, dtype=np.int8)
+    for r in range(ROWS):
+        for c in range(COLS):
+            if (r, c) in missing:
+                continue
+            cells = np.full((N, N), value(r, c), dtype=np.int8)
+            cells[0, 0] = -1 if value(r, c) == 0 else 100  # an unknown cell in the free chunks
+            full[r * N:(r + 1) * N, c * N:(c + 1) * N] = cells
+            origin = (ORIGIN[0] + c * N * RES, ORIGIN[1] + r * N * RES, 0.0)
+            save_map(MapData(cells, RES, origin), directory / 'chunks' / f'{chunk_name(r, c)}.yaml')
+            names.append(chunk_name(r, c))
+    coarse = downsample(MapData(full, RES, (*ORIGIN, 0.0)), int(COARSE_RES / RES))
+    if coarse_shape is not None:
+        coarse = MapData(np.zeros(coarse_shape, dtype=np.int8), COARSE_RES, (*ORIGIN, 0.0))
+    save_map(coarse, directory / 'coarse.yaml')
+    index = {
+        'format': 'chunked', 'resolution': RES, 'chunk_size': N * RES, 'rows': ROWS, 'cols': COLS,
+        'origin': [*ORIGIN, 0.0], 'chunks': 'chunks', 'chunk_files': sorted(names), 'coarse': 'coarse.yaml',
+        'coarse_resolution': COARSE_RES, 'layers': [], 'negate': 0, 'occupied_thresh': 0.65, 'free_thresh': 0.1,
+    }
+    (directory / 'map.yaml').write_text(yaml.safe_dump(index, sort_keys=False), encoding='utf-8')
+    return directory / 'map.yaml', full
+
+
+def test_is_chunked_tells_the_formats_apart(tmp_path):
+    path, _ = write_map(tmp_path / 'chunked')
+    save_map(MapData(np.zeros((2, 2), dtype=np.int8), 0.1, (0, 0, 0)), tmp_path / 'single.yaml')
+    assert is_chunked(path)
+    assert is_chunked(path.parent)
+    assert not is_chunked(tmp_path / 'single.yaml')
+    assert not is_chunked(tmp_path / 'missing.yaml')
+
+
+def test_index_reads_the_geometry(tmp_path):
+    path, _ = write_map(tmp_path)
+    index = load_index(path)
+    assert (index.rows, index.cols, index.cells_per_chunk) == (ROWS, COLS, N)
+    assert index.chunk_of(-3.0, -1.0) == (0, 0)
+    assert index.chunk_of(-1.01, 0.99) == (0, 0)
+    assert index.chunk_of(-1.0, 1.0) == (1, 1)
+    assert index.chunk_of(-3.5, -1.5) == (-1, -1)
+    assert index.chunk_origin(2, 3) == (3.0, 3.0)
+
+
+@pytest.mark.parametrize('change, message', [
+    ({'chunk_size': 1.75}, 'whole number'),
+    ({'origin': [0, 0, 0.3]}, 'rotated'),
+    ({'chunk_files': ['r09_c00']}, 'outside'),
+    ({'rows': 0}, 'positive'),
+])
+def test_index_rejects_bad_metadata(tmp_path, change, message):
+    path, _ = write_map(tmp_path)
+    metadata = yaml.safe_load(path.read_text())
+    metadata.update(change)
+    path.write_text(yaml.safe_dump(metadata))
+    with pytest.raises(ValueError, match=message):
+        load_index(path)
+
+
+def test_coarse_map_must_cover_the_grid(tmp_path):
+    path, _ = write_map(tmp_path, coarse_shape=(5, 8))
+    with pytest.raises(ValueError, match='coarse map is 8 x 5'):
+        ChunkedMap(path)
+
+
+def test_active_set_is_the_chunk_and_its_edge_neighbours(tmp_path):
+    chunked = ChunkedMap(write_map(tmp_path)[0])
+    assert chunked.active_set((1, 1)) == [(0, 1), (1, 0), (1, 1), (1, 2), (2, 1)]
+    assert chunked.active_set((0, 0)) == [(0, 0), (0, 1), (1, 0)]  # clipped to the grid
+
+
+def test_chunks_are_loaded_on_entry_and_dropped_on_exit(tmp_path):
+    chunked = ChunkedMap(write_map(tmp_path)[0])
+    assert chunked.loaded == []
+    assert chunked.activate((1, 1)) == ([(0, 1), (1, 0), (1, 1), (1, 2), (2, 1)], [])
+    loaded, dropped = chunked.activate((1, 2))
+    assert loaded == [(0, 2), (1, 3), (2, 2)]
+    assert dropped == [(0, 1), (1, 0), (2, 1)]
+    assert chunked.loaded == [(0, 2), (1, 1), (1, 2), (1, 3), (2, 2)]
+
+
+def test_window_has_fine_edge_chunks_and_coarse_corners(tmp_path):
+    path, full = write_map(tmp_path)
+    chunked = ChunkedMap(path)
+    chunked.activate((1, 1))
+    window = chunked.window((1, 1))
+    assert window.cells.shape == (3 * N, 3 * N)
+    assert window.resolution == RES
+    assert window.origin == (-3.0, -1.0, 0.0)
+    for dr in (-1, 0, 1):
+        for dc in (-1, 0, 1):
+            block = window.cells[(dr + 1) * N:(dr + 2) * N, (dc + 1) * N:(dc + 2) * N]
+            r, c = 1 + dr, 1 + dc
+            if abs(dr) + abs(dc) <= 1:  # fine, exactly the chunk
+                assert (block == full[r * N:(r + 1) * N, c * N:(c + 1) * N]).all()
+            else:  # coarse, upsampled: one value per 2 x 2 fine cells
+                expected = np.repeat(np.repeat(chunked.coarse.cells[r * 2:(r + 1) * 2, c * 2:(c + 1) * 2], 2, 0), 2, 1)
+                assert (block == expected).all()
+    # The free corner chunk (0, 0) has an unknown fine cell: its coarse block is unknown there, the rest free.
+    assert window.cells[0, 0] == -1
+    assert window.cells[N - 1, N - 1] == 0
+
+
+def test_window_outside_the_grid_and_missing_chunks_are_unknown(tmp_path):
+    path, _ = write_map(tmp_path, missing={(0, 1)})
+    chunked = ChunkedMap(path)
+    chunked.activate((0, 0))
+    window = chunked.window((0, 0))
+    assert window.origin == (-5.0, -3.0, 0.0)
+    assert (window.cells[:N, :] == -1).all()  # row -1: outside
+    assert (window.cells[:, :N] == -1).all()  # col -1: outside
+    assert (window.cells[N:2 * N, 2 * N:] == -1).all()  # chunk (0, 1) has no file
+    assert (window.cells[N:2 * N, N:2 * N] == 0).sum() == N * N - 1  # chunk (0, 0), fine
+
+
+def test_window_needs_the_active_chunks(tmp_path):
+    chunked = ChunkedMap(write_map(tmp_path)[0])
+    with pytest.raises(ValueError, match='not loaded'):
+        chunked.window((1, 1))
+
+
+def test_tracker_switches_only_past_the_hysteresis(tmp_path):
+    index = load_index(write_map(tmp_path)[0])  # chunks 2 m; (1, 1) covers x [-1, 1), y [1, 3)
+    tracker = ChunkTracker(index, hysteresis=0.4)
+    assert tracker.update(0.0, 2.0) == (1, 1)
+    assert tracker.update(0.0, 2.0) is None
+    assert tracker.update(1.3, 2.0) is None  # past the east border by 0.3 m
+    assert tracker.update(1.5, 2.0) == (1, 2)
+    assert tracker.update(0.7, 2.0) is None  # back west, 0.3 m: stays
+    assert tracker.update(0.5, 2.0) == (1, 1)
+    assert tracker.update(1.5, 3.5) == (2, 2)  # diagonal jump: straight to the robot's chunk
+    assert tracker.update(float('nan'), 0.0) is None
+    with pytest.raises(ValueError):
+        ChunkTracker(index, hysteresis=1.0)
+
+
+def test_tracker_is_deterministic(tmp_path):
+    index = load_index(write_map(tmp_path)[0])
+    track = [(x * 0.13 - 2.5, 0.07 * x - 0.5) for x in range(60)]
+    runs = []
+    for _ in range(2):
+        tracker = ChunkTracker(index, hysteresis=0.4)
+        runs.append([tracker.update(x, y) for x, y in track])
+    assert runs[0] == runs[1]
+
+
+@pytest.mark.skipif(not (AUGSBURG / 'map.yaml').exists(), reason='maps/augsburg not present')
+def test_augsburg_map_is_consistent():
+    chunked = ChunkedMap(AUGSBURG)
+    index = chunked.index
+    assert (index.rows, index.cols, index.cells_per_chunk, chunked.factor) == (6, 14, 1000, 5)
+    assert chunked.coarse.cells.shape == (1200, 2800)
+    centre = index.chunk_of(0.0, 0.0)
+    chunked.activate(centre)
+    window = chunked.window(centre)
+    assert window.cells.shape == (3000, 3000)
+    # Every fine chunk agrees with the coarse map under the downsample rule.
+    for row, col in chunked.loaded:
+        cells = window.cells[(row - centre[0] + 1) * 1000:(row - centre[0] + 2) * 1000,
+                             (col - centre[1] + 1) * 1000:(col - centre[1] + 2) * 1000]
+        coarse = downsample(MapData(cells, 0.05, (0, 0, 0)), 5).cells
+        assert (coarse == chunked.coarse.cells[row * 200:(row + 1) * 200, col * 200:(col + 1) * 200]).all()
