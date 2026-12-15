@@ -355,3 +355,26 @@ fn update_time() {
     );
     assert!(max < Duration::from_millis(20), "slowest update {max:?}");
 }
+
+/// Likelihood field build time for a chunked map's window (delivery_bot_core#73): 3 x 3 chunks of 50 m at 0.05 m,
+/// with a street grid of building blocks. A window switch costs this once per chunk border the robot crosses.
+/// Only meaningful in a release build: `cargo test --release -- --ignored window_field_time`.
+#[test]
+#[ignore = "timing; run with --release"]
+fn window_field_time() {
+    let mut map = crate::synth::empty_map(150.0, 150.0, 0.05);
+    for bx in 0..7 {
+        for by in 0..7 {
+            let (x, y) = (f64::from(bx) * 21.0 + 4.0, f64::from(by) * 21.0 + 4.0);
+            crate::synth::fill(&mut map, x, y, x + 14.0, y + 14.0);
+        }
+    }
+    let started = Instant::now();
+    let field = LikelihoodField::new(&map, &Params::default()).expect("a field");
+    let elapsed = started.elapsed();
+    println!(
+        "window 3000 x 3000 at 0.05 m: likelihood field in {:.0} ms ({} search candidates)",
+        elapsed.as_secs_f64() * 1e3,
+        field.candidates().len()
+    );
+}
