@@ -75,6 +75,7 @@ protected:
     options.parameter_overrides(
       {{"map_topic", std::string("/test/map")},
        {"coarse_map_topic", std::string("/test/map/coarse")},
+       {"coarse_zones_topic", std::string("/test/map/zones/coarse")},
        {"default_time_limit", 5.0},
        {"viz", viz()}});
     planner_ = std::make_shared<delivery_bot_planner::PlannerNode>(options);
@@ -82,6 +83,8 @@ protected:
     const auto latched = rclcpp::QoS(1).transient_local().reliable();
     map_publisher_ = helper_->create_publisher<nav_msgs::msg::OccupancyGrid>("/test/map", latched);
     coarse_publisher_ = helper_->create_publisher<nav_msgs::msg::OccupancyGrid>("/test/map/coarse", latched);
+    coarse_zones_publisher_ =
+      helper_->create_publisher<nav_msgs::msg::OccupancyGrid>("/test/map/zones/coarse", latched);
     tf_publisher_ = helper_->create_publisher<tf2_msgs::msg::TFMessage>("/tf", 100);
     plan_subscription_ = helper_->create_subscription<nav_msgs::msg::Path>(
       "/plan", latched, [this](const nav_msgs::msg::Path & path) { plans_received_ += path.poses.empty() ? 0 : 1; });
@@ -135,6 +138,7 @@ protected:
   std::shared_ptr<rclcpp::Node> helper_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr map_publisher_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr coarse_publisher_;
+  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr coarse_zones_publisher_;
   rclcpp::Publisher<tf2_msgs::msg::TFMessage>::SharedPtr tf_publisher_;
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr plan_subscription_;
   rclcpp::Subscription<delivery_bot_interfaces::msg::Heartbeat>::SharedPtr heartbeat_subscription_;
@@ -337,6 +341,72 @@ TEST_F(PlannerNodeTest, PlansToAGoalOutsideTheWindowOnTheCoarseMap)
   goal.goal = pose("map", 35.0, 6.0, 0.0);
   const auto without = plan(goal);
   EXPECT_EQ(without.code, rclcpp_action::ResultCode::ABORTED);
+}
+
+// delivery_bot_core#65: on the coarse map, forbidden zones are obstacles; a street is crossed only at a crosswalk.
+TEST_F(PlannerNodeTest, RoutesOutsideTheWindowStayOnAllowedZones)  // NOLINT(readability-function-cognitive-complexity)
+{
+  // Coarse: 40 x 20 m at 0.2 m with a wall around it. Zones: sidewalk (3), a street (2) across x in [25, 27) m.
+  nav_msgs::msg::OccupancyGrid coarse;
+  coarse.header.frame_id = "map";
+  coarse.info.resolution = 0.2F;
+  coarse.info.width = 200;
+  coarse.info.height = 100;
+  coarse.info.origin.orientation.w = 1.0;
+  coarse.data.assign(std::size_t{200} * 100, 0);
+  nav_msgs::msg::OccupancyGrid zones = coarse;
+  for (std::size_t y = 0; y < 100; ++y) {
+    for (std::size_t x = 0; x < 200; ++x) {
+      coarse.data[y * 200 + x] = x == 0 || y == 0 || x == 199 || y == 99 ? 100 : 0;
+      zones.data[y * 200 + x] = x >= 125 && x < 135 ? 2 : 3;
+    }
+  }
+  coarse_zones_publisher_->publish(zones);
+  coarse_publisher_->publish(coarse);
+  std::this_thread::sleep_for(300ms);
+  nav_msgs::msg::OccupancyGrid fine = map();  // the window: 20 x 20 m from the origin, top and right open
+  for (std::size_t i = 0; i < 200; ++i) {
+    fine.data[std::size_t{199} * 200 + i] = 0;
+    fine.data[i * 200 + 200 - 1] = 0;
+  }
+  publish_map_and_wait(fine);
+
+  PlanPath::Goal goal;
+  goal.start = pose("map", 5.0, 10.0, 0.0);
+  goal.goal = pose("map", 35.0, 5.0, 0.0);  // across the street
+  const auto blocked = plan(goal);
+  EXPECT_EQ(blocked.code, rclcpp_action::ResultCode::ABORTED);
+  EXPECT_EQ(blocked.result->error_code, PlanPath::Result::ERROR_NO_PATH);
+
+  // A marked crosswalk (4) at y in [12, 16) m: the route crosses there.
+  for (std::size_t y = 60; y < 80; ++y) {
+    for (std::size_t x = 125; x < 135; ++x) {
+      zones.data[y * 200 + x] = 4;
+    }
+  }
+  coarse_zones_publisher_->publish(zones);
+  std::this_thread::sleep_for(300ms);
+  goal.goal = pose("map", 35.0, 6.0, 0.0);
+  const auto across = plan(goal);
+  ASSERT_EQ(across.code, rclcpp_action::ResultCode::SUCCEEDED);
+  for (const auto & p : across.result->path.poses) {
+    if (p.pose.position.x > 24.9 && p.pose.position.x < 27.1) {
+      EXPECT_GT(p.pose.position.y, 12.0);
+      EXPECT_LT(p.pose.position.y, 16.0);
+    }
+  }
+
+  // No zone layer any more (width 0): the street is free.
+  coarse_zones_publisher_->publish(nav_msgs::msg::OccupancyGrid());
+  std::this_thread::sleep_for(300ms);
+  goal.goal = pose("map", 35.0, 7.0, 0.0);
+  const auto free = plan(goal);
+  ASSERT_EQ(free.code, rclcpp_action::ResultCode::SUCCEEDED);
+  double top = 0.0;
+  for (const auto & p : free.result->path.poses) {
+    top = std::max(top, p.pose.position.y);
+  }
+  EXPECT_LT(top, 12.0);  // no detour to the crosswalk
 }
 
 TEST_F(PlannerNodeTest, RejectsGoalsInOtherFrames)

@@ -17,6 +17,7 @@ metrics and the step segmentation the executive uses (Python module `delivery_bo
 | `/plan_path` | action `delivery_bot_interfaces/PlanPath` | server | One search at a time, on its own thread. Feedback: expanded nodes. |
 | `map_topic` (default `/costmap/global`) | `nav_msgs/OccupancyGrid`, transient-local | in | The costmap (#14) once it exists; set `map_topic: /map` to plan on the static map. Origin yaw must be 0. |
 | `coarse_map_topic` (default `/map/coarse`) | `nav_msgs/OccupancyGrid`, transient-local | in | A chunked map's whole area at 0.25 m (delivery_bot_core#73), for goals outside the `map_topic` window (see Algorithm). Width 0: no coarse map. Empty parameter: not subscribed. |
+| `coarse_zones_topic` (default `/map/zones/coarse`) | `nav_msgs/OccupancyGrid`, transient-local | in | The coarse map's zone layer (delivery_bot_core#65): zone codes outside `zones.allowed` are lethal in the coarse costs. Width 0: no zones. Empty parameter (or no `coarse_map_topic`): not subscribed. |
 | `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | in | Only for starts with an empty `frame_id`: `map → … → base_link`, latest transforms. |
 | `/plan` | `nav_msgs/Path` (`map`), transient-local | out | Every successful result, as in the result (see Paths). |
 | `/heartbeat` | `delivery_bot_interfaces/Heartbeat` | out | 4 Hz on the steady clock. OK, also without a map (detail says so); WARN if a map was rejected. |
@@ -82,6 +83,12 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   the window. Smoothing and validation use the same grid as the search. The kept route's check
   (`reuse.check_window`) and the join use the fine window. The Augsburg coarse map (2800 × 1200) takes about 100 ms
   for the costs and the overlay and 70–125 ms per 150–280 m route (`test_coarse_route.cpp`).
+- **Zones (delivery_bot_core#65):** routes stay on sidewalks and cross streets only at marked crosswalks. In the window
+  the costmap has made the forbidden zones lethal already (`/costmap/global`). The coarse costs do the same with
+  `/map/zones/coarse`: cells of a code outside `zones.allowed` (not 0, "no data") are lethal before the inflation, as
+  in the costmap. The coarse costs are recomputed when the coarse map or its zones arrive, once both have the same
+  geometry (until then the previous costs stay). The sim downsampled the coarse zones with "allowed wins", so narrow
+  crosswalks stay open at 0.25 m. If the allowed zones don't connect start and goal, the result is `ERROR_NO_PATH`.
 
 ## Post-processing
 
@@ -124,6 +131,8 @@ Hybrid-A* over (x, y, heading bin, driving direction):
 | `reuse.check_window` | 5.0 m | stretch of a kept route that must be collision-free (from the robot) |
 | `coarse_map_topic` | `/map/coarse` | coarse map of a chunked map; empty: none |
 | `coarse.occupied_threshold`, `coarse.inflation.radius`, `coarse.inflation.decay` | 65, 1.0 m, 3.0 1/m | the coarse map's costs; keep them equal to the costmap's `occupied_threshold` and `inflation.*` |
+| `coarse_zones_topic` | `/map/zones/coarse` | zone layer of the coarse map; empty: none |
+| `zones.allowed` | `[3, 4, 6, 10]` | zone codes the robot may drive on (sidewalk, marked crosswalk, traffic island, bridge sidewalk); keep it equal to the costmap's `zones.allowed` |
 
 ## Tests and tuning
 
@@ -136,7 +145,7 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   curvature ≤ 1/R_min; errors, time limit, cancellation; byte-identical paths across runs and instances; re-plan reuse
   and its fallbacks; the planar TF chain; and the benchmark below.
 - `test_planner_node`: the node in-process (no map, plan and `/plan` with uniform spacing and the metrics, start from
-  TF, wrong goal frame).
+  TF, wrong goal frame, a coarse route blocked by a street (`ERROR_NO_PATH`) and through a crosswalk).
 - `test_steps` (pytest): `segment` on straight, S-curve and U-turn paths: exact step lengths, shorter last piece of a
   run, never across a cusp, reverse direction, start mid-path and on a cusp, end of path, the `nav_msgs` wrapper.
 

@@ -1,5 +1,6 @@
 #include "delivery_bot_planner/planner_node.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -46,6 +47,8 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
   const std::string map_topic = declare_parameter("map_topic", std::string("/costmap/global"));
   // A chunked map's whole area at 0.25 m (delivery_bot_core#73); empty: no coarse map, routes stay in the window.
   const std::string coarse_topic = declare_parameter("coarse_map_topic", std::string("/map/coarse"));
+  // Its zone layer (delivery_bot_core#65); empty: the coarse costs have no zones.
+  const std::string coarse_zones_topic = declare_parameter("coarse_zones_topic", std::string("/map/zones/coarse"));
   map_frame_ = declare_parameter("map_frame", std::string("map"));
   base_frame_ = declare_parameter("base_frame", std::string("base_link"));
   default_time_limit_ = declare_parameter("default_time_limit", 1.0);
@@ -93,6 +96,13 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
     declare_parameter("coarse.occupied_threshold", static_cast<std::int64_t>(coarse_params_.occupied_threshold)));
   coarse_params_.inflation_radius = declare_parameter("coarse.inflation.radius", coarse_params_.inflation_radius);
   coarse_params_.inflation_decay = declare_parameter("coarse.inflation.decay", coarse_params_.inflation_decay);
+  // The zone codes the robot may drive on: keep them equal to the costmap's zones.allowed.
+  const std::vector<std::int64_t> allowed_default(
+    coarse_params_.zones_allowed.begin(), coarse_params_.zones_allowed.end());
+  coarse_params_.zones_allowed.clear();
+  for (const std::int64_t code : declare_parameter("zones.allowed", allowed_default)) {
+    coarse_params_.zones_allowed.push_back(static_cast<int>(std::clamp<std::int64_t>(code, -1, 101)));  // validated
+  }
   coarse_params_.validate();
 
   const auto latched = rclcpp::QoS(1).transient_local().reliable();
@@ -101,6 +111,10 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
   if (!coarse_topic.empty()) {
     coarse_subscription_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
       coarse_topic, latched, [this](const nav_msgs::msg::OccupancyGrid & map) { on_coarse_map(map); });
+  }
+  if (!coarse_topic.empty() && !coarse_zones_topic.empty()) {
+    coarse_zones_subscription_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+      coarse_zones_topic, latched, [this](const nav_msgs::msg::OccupancyGrid & zones) { on_coarse_zones(zones); });
   }
   tf_subscription_ = create_subscription<tf2_msgs::msg::TFMessage>(
     "/tf", rclcpp::QoS(100), [this](const tf2_msgs::msg::TFMessage & message) { on_tf(message); });
@@ -158,34 +172,84 @@ void PlannerNode::on_map(const nav_msgs::msg::OccupancyGrid & map)
   }
 }
 
+namespace
+{
+
+/// The grid of a coarse map or zone message; nullopt for a rotated one. Throws std::invalid_argument if malformed.
+std::optional<dbc::Grid> to_grid(const nav_msgs::msg::OccupancyGrid & message)
+{
+  const auto & info = message.info;
+  if (std::abs(to_pose(info.origin).yaw) > kPlanarYawTolerance) {
+    return std::nullopt;
+  }
+  return dbc::Grid(
+    static_cast<int>(info.width), static_cast<int>(info.height), info.resolution, info.origin.position.x,
+    info.origin.position.y, std::vector<std::int8_t>(message.data.begin(), message.data.end()));
+}
+
+}  // namespace
+
 void PlannerNode::on_coarse_map(const nav_msgs::msg::OccupancyGrid & map)
 {
   const auto & info = map.info;
   if (info.width == 0 || info.height == 0) {
+    coarse_map_.reset();
     const std::lock_guard<std::mutex> lock(state_mutex_);
     coarse_costs_.reset();  // a single map was loaded: no coarse map any more
     RCLCPP_INFO(get_logger(), "no coarse map: routes are searched on %s only", map_subscription_->get_topic_name());
     return;
   }
-  if (std::abs(to_pose(info.origin).yaw) > kPlanarYawTolerance) {
-    RCLCPP_WARN(get_logger(), "coarse map rejected: origin yaw must be 0");
-    return;
-  }
   try {
-    const auto t0 = std::chrono::steady_clock::now();
-    const dbc::Grid grid(
-      static_cast<int>(info.width), static_cast<int>(info.height), info.resolution, info.origin.position.x,
-      info.origin.position.y, std::vector<std::int8_t>(map.data.begin(), map.data.end()));
-    auto costs = std::make_shared<const dbc::Grid>(coarse_costs(grid, coarse_params_));
-    const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - t0;
-    const std::lock_guard<std::mutex> lock(state_mutex_);
-    coarse_costs_ = std::move(costs);
-    RCLCPP_INFO(
-      get_logger(), "coarse map %u x %u at %.3f m, costs in %.0f ms", info.width, info.height, info.resolution,
-      ms.count());
+    auto grid = to_grid(map);
+    if (!grid) {
+      RCLCPP_WARN(get_logger(), "coarse map rejected: origin yaw must be 0");
+      return;
+    }
+    update_coarse_costs(coarse_map_.emplace(std::move(*grid)));
   } catch (const std::exception & e) {
     RCLCPP_WARN(get_logger(), "coarse map rejected: %s", e.what());
   }
+}
+
+void PlannerNode::on_coarse_zones(const nav_msgs::msg::OccupancyGrid & zones)
+{
+  try {
+    std::optional<dbc::Grid> grid;
+    if (zones.info.width > 0 && zones.info.height > 0) {
+      grid = to_grid(zones);
+      if (!grid) {
+        RCLCPP_WARN(get_logger(), "coarse zones rejected: origin yaw must be 0");
+        return;
+      }
+    }
+    coarse_zones_ = std::move(grid);  // none: the map has no zone layer (any more)
+    if (coarse_map_) {
+      update_coarse_costs(*coarse_map_);
+    }
+  } catch (const std::exception & e) {
+    RCLCPP_WARN(get_logger(), "coarse zones rejected: %s", e.what());
+  }
+}
+
+void PlannerNode::update_coarse_costs(const dbc::Grid & map)
+{
+  // The map server publishes the coarse zones and the coarse map together, but they may arrive in either order:
+  // while their geometries differ, the previous costs stay.
+  const dbc::Grid * zones = coarse_zones_ ? &*coarse_zones_ : nullptr;
+  if (zones != nullptr && !delivery_bot_costmap::same_geometry(map, *zones)) {
+    RCLCPP_INFO(get_logger(), "coarse zones and coarse map differ in geometry: waiting for the matching one");
+    return;
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  auto costs = std::make_shared<const dbc::Grid>(coarse_costs(map, coarse_params_, zones));
+  const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - t0;
+  {
+    const std::lock_guard<std::mutex> lock(state_mutex_);
+    coarse_costs_ = std::move(costs);
+  }
+  RCLCPP_INFO(
+    get_logger(), "coarse map %d x %d at %.3f m%s, costs in %.0f ms", map.width(), map.height(), map.resolution(),
+    zones != nullptr ? " with zones" : "", ms.count());
 }
 
 void PlannerNode::on_tf(const tf2_msgs::msg::TFMessage & message)

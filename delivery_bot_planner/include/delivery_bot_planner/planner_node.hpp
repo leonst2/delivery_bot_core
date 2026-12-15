@@ -46,6 +46,10 @@ private:
   void on_map(const nav_msgs::msg::OccupancyGrid & map);
   /// /map/coarse (delivery_bot_core#73): its costs, for routes to goals outside the costmap window.
   void on_coarse_map(const nav_msgs::msg::OccupancyGrid & map);
+  /// /map/zones/coarse (delivery_bot_core#65): the coarse map's zone layer; forbidden zones are lethal in its costs.
+  void on_coarse_zones(const nav_msgs::msg::OccupancyGrid & zones);
+  /// Recomputes coarse_costs_ from `map` (the newest coarse map) and coarse_zones_, if their geometries match.
+  void update_coarse_costs(const delivery_bot_collision::Grid & map);
   void on_tf(const tf2_msgs::msg::TFMessage & message);
   void publish_heartbeat();
   // What a request needs from the shared state, copied under the lock.
@@ -91,7 +95,8 @@ private:
   delivery_bot_costmap::CostmapParams coarse_params_;
 
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_subscription_;
-  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr coarse_subscription_;  // null without a topic
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr coarse_subscription_;        // null without a topic
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr coarse_zones_subscription_;  // null without a topic
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_subscription_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_static_subscription_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr plan_publisher_;
@@ -100,9 +105,14 @@ private:
   rclcpp::TimerBase::SharedPtr heartbeat_timer_;
   rclcpp_action::Server<PlanPath>::SharedPtr action_server_;
 
+  // Only used by the coarse map callbacks, which share the default (mutually exclusive) callback group.
+  std::optional<delivery_bot_collision::Grid> coarse_map_;    // the newest /map/coarse
+  std::optional<delivery_bot_collision::Grid> coarse_zones_;  // the newest /map/zones/coarse, none: no zones
+
   std::mutex state_mutex_;                                            // guards everything below
   std::shared_ptr<HybridAStar> planner_;                              // rebuilt for every new map
   std::shared_ptr<const delivery_bot_collision::Grid> coarse_costs_;  // /map/coarse costs, null without one
+
   std::string map_status_{"no map received yet"};
   bool map_problem_{false};
   PlanarTf tf_;
