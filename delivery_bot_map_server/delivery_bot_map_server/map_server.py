@@ -5,6 +5,10 @@ robot's chunk and its 4 edge neighbours at the fine resolution, the corners from
 the whole area at the coarse resolution. The window follows ``map -> base_link`` (and ``/initialpose``) and moves
 once the robot is ``chunk_hysteresis`` m past a chunk border; only then are chunks read from disk or dropped. A
 single map is published whole on ``/map``, and ``/map/coarse`` is then empty (width 0).
+
+If the chunked map has a zone layer (``layers: [zones]``, delivery_bot_sim#108), ``/map/zones`` is its window, with
+the same geometry as ``/map`` and switched with it in the same worker call, published right before ``/map``, and
+``/map/zones/coarse`` its coarse map. Without one, both are empty (width 0) once they were published before.
 """
 
 from array import array
@@ -30,7 +34,7 @@ from delivery_bot_bringup.heartbeat import HeartbeatPublisher
 from delivery_bot_executive.planar_tf import PlanarTf, yaw_from_quaternion
 from delivery_bot_interfaces.msg import Heartbeat
 from delivery_bot_interfaces.srv import LoadMap
-from delivery_bot_map_server.chunked_map import chunk_name, ChunkedMap, ChunkTracker, is_chunked
+from delivery_bot_map_server.chunked_map import chunk_name, ChunkedMap, ChunkTracker, is_chunked, ZONES
 from delivery_bot_map_server.map_data import load_map
 from delivery_bot_planner.steps import Pose2
 
@@ -57,14 +61,27 @@ def resolve_map_path(value, maps_dir):
 
 
 def _load(path, centre_xy, hysteresis):
-    """Worker: the map at ``path``, as ('single', grid) or ('chunked', ChunkedMap, ChunkTracker, window)."""
+    """Worker: the map at ``path``, as ('single', grid) or ('chunked', ChunkedMap, zones, ChunkTracker, windows).
+
+    ``zones`` is the ChunkedMap of the zone layer or None; ``windows`` is (map window, zone window or None).
+    """
     if not is_chunked(path):
         return ('single', load_map(path))
     chunked = ChunkedMap(path)
+    zones = ChunkedMap(path, ZONES) if ZONES in chunked.index.layers else None
     tracker = ChunkTracker(chunked.index, hysteresis)
     centre = tracker.update(*centre_xy)
-    chunked.activate(centre)
-    return ('chunked', chunked, tracker, chunked.window(centre))
+    return ('chunked', chunked, zones, tracker, _windows(chunked, zones, centre)[0])
+
+
+def _windows(chunked, zones, centre):
+    """Worker: activates ``centre`` in the map and its zone layer; ((window, zone window or None), loaded, dropped)."""
+    loaded, dropped = chunked.activate(centre)
+    zone_window = None
+    if zones is not None:
+        zones.activate(centre)
+        zone_window = zones.window(centre)
+    return (chunked.window(centre), zone_window), loaded, dropped
 
 
 class MapServer(Node):
@@ -73,6 +90,8 @@ class MapServer(Node):
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self._publisher = self.create_publisher(OccupancyGrid, '/map', qos)
         self._coarse_publisher = self.create_publisher(OccupancyGrid, '/map/coarse', qos)
+        self._zones_publisher = self.create_publisher(OccupancyGrid, '/map/zones', qos)
+        self._zones_coarse_publisher = self.create_publisher(OccupancyGrid, '/map/zones/coarse', qos)
         self._load_group = MutuallyExclusiveCallbackGroup()
         self._worker = ThreadPoolExecutor(max_workers=1)
         self._service = self.create_service(LoadMap, '/load_map', self._load, callback_group=self._load_group)
@@ -84,10 +103,11 @@ class MapServer(Node):
         self._tf = PlanarTf()
         self._lock = threading.Lock()
         self._position = None  # newest robot position in map, from TF or /initialpose
-        self._chunked = None  # (ChunkedMap, ChunkTracker, name) of the loaded chunked map
+        self._chunked = None  # (ChunkedMap, zone ChunkedMap or None, ChunkTracker, name) of the loaded chunked map
         self._generation = 0  # bumped by every load: a window switch for an older map is discarded
         self._switching = False
         self._coarse_published = False
+        self._zones_published = False
         self._current = None
         self.create_subscription(TFMessage, '/tf', self._on_tf, 100)
         self.create_subscription(
@@ -135,22 +155,35 @@ class MapServer(Node):
         ready = Future()
         self._worker.submit(_load, path, centre_xy, self._hysteresis).add_done_callback(ready.set_result)
         loaded = (await ready).result()
-        coarse = None
+        coarse = zone_message = zone_coarse = None
         if loaded[0] == 'single':
             message = self._message(loaded[1])
         else:
-            _, chunked, tracker, window = loaded
+            _, chunked, zones, tracker, (window, zone_window) = loaded
             message = self._message(window)
             coarse = self._message(chunked.coarse)
+            if zones is not None:
+                zone_message = self._message(zone_window)
+                zone_coarse = self._message(zones.coarse)
         with self._lock:
             self._generation += 1
-            self._chunked = None if coarse is None else (chunked, tracker, value)
+            self._chunked = None if coarse is None else (chunked, zones, tracker, value)
+            if zone_message is not None:
+                self._zones_coarse_publisher.publish(zone_coarse)
+                self._zones_published = True
+            elif self._zones_published:
+                empty = OccupancyGrid(header=message.header)  # no zone layer any more
+                self._zones_coarse_publisher.publish(empty)
+                self._zones_publisher.publish(empty)
+                self._zones_published = False
             if coarse is not None:
                 self._coarse_publisher.publish(coarse)
                 self._coarse_published = True
             elif self._coarse_published:
                 self._coarse_publisher.publish(OccupancyGrid(header=message.header))  # no coarse map any more
                 self._coarse_published = False
+            if zone_message is not None:
+                self._zones_publisher.publish(zone_message)  # right before /map, so subscribers have it first
             self._publisher.publish(message)
             self._current = message
         if coarse is None:
@@ -161,7 +194,7 @@ class MapServer(Node):
             self.get_logger().info(
                 f'Loaded chunked map {path}: {chunked.index.cols} x {chunked.index.rows} chunks, window '
                 f'{chunk_name(*tracker.centre)} ({message.info.width} x {message.info.height}), coarse '
-                f'{coarse.info.width} x {coarse.info.height}')
+                f'{coarse.info.width} x {coarse.info.height}, {"with" if zones else "no"} zone layer')
             self._follow()  # the robot may have moved while the map was loading
 
     async def _load(self, request, response):
@@ -198,24 +231,20 @@ class MapServer(Node):
         with self._lock:
             if self._chunked is None or self._switching or self._position is None:
                 return
-            chunked, tracker, name = self._chunked
+            chunked, zones, tracker, name = self._chunked
             centre = tracker.update(*self._position)
             if centre is None:
                 return
             self._switching = True
             generation = self._generation
-        self._worker.submit(self._switch, chunked, centre).add_done_callback(
+        self._worker.submit(_windows, chunked, zones, centre).add_done_callback(
             lambda future: self._on_switched(future, generation, name, centre))
-
-    @staticmethod
-    def _switch(chunked, centre):
-        loaded, dropped = chunked.activate(centre)
-        return chunked.window(centre), loaded, dropped
 
     def _on_switched(self, future, generation, name, centre):
         try:
-            window, loaded, dropped = future.result()
+            (window, zone_window), loaded, dropped = future.result()
             message = self._message(window)
+            zone_message = None if zone_window is None else self._message(zone_window)
         except (OSError, ValueError) as exc:
             with self._lock:
                 self._switching = False
@@ -226,6 +255,8 @@ class MapServer(Node):
             self._switching = False
             if generation != self._generation:
                 return  # another map was loaded meanwhile
+            if zone_message is not None:
+                self._zones_publisher.publish(zone_message)  # right before /map, with the same geometry
             self._publisher.publish(message)
             self._current = message
         self._heartbeat.set_status(Heartbeat.OK, f'loaded {name}, window {chunk_name(*centre)}')

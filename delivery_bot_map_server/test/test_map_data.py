@@ -140,3 +140,41 @@ def test_bundled_city_map_loads():
     city = load_map(path)
     assert city.cells.shape == (2000, 2000)
     assert city.cells[1000, 1000] == 0
+
+
+def test_raw_mode_keeps_the_pixel_values(tmp_path):
+    """delivery_bot_sim#108: zone layers are raw maps, cell value = pixel value, no thresholds or negate."""
+    zones = MapData(np.array([[0, 3, 4], [2, 11, 100]], dtype=np.int8), 0.05, (1.0, -2.0, 0.0), raw=True)
+    path = tmp_path / 'zones.yaml'
+    save_map(zones, path)
+    assert 'mode: raw' in path.read_text(encoding='utf-8')
+    loaded = load_map(path)
+    assert loaded.raw
+    np.testing.assert_array_equal(loaded.cells, zones.cells)
+    assert loaded.cells.dtype == np.int8
+    (tmp_path / 'p2.yaml').write_text('image: p2.pgm\nmode: raw\nresolution: 0.1\norigin: [0, 0, 0]\n',
+                                      encoding='utf-8')
+    (tmp_path / 'p2.pgm').write_bytes(b'P2\n3 1\n255\n0 3 10\n')
+    np.testing.assert_array_equal(load_map(tmp_path / 'p2.yaml').cells, [[0, 3, 10]])
+    with pytest.raises(ValueError, match='occupancy map'):
+        downsample(loaded, 2)
+    assert cli.main(['info', str(path)]) == 0
+
+
+def test_raw_mode_rejects_values_above_100_and_unknown_modes(tmp_path):
+    (tmp_path / 'map.yaml').write_text('image: map.pgm\nmode: raw\nresolution: 0.1\norigin: [0, 0, 0]\n',
+                                       encoding='utf-8')
+    (tmp_path / 'map.pgm').write_bytes(b'P5\n2 1\n255\n' + bytes([3, 205]))
+    with pytest.raises(ValueError, match='0 ... 100'):
+        load_map(tmp_path / 'map.yaml')
+    (tmp_path / 'map.yaml').write_text('image: map.pgm\nmode: scale\nresolution: 0.1\norigin: [0, 0, 0]\n',
+                                       encoding='utf-8')
+    with pytest.raises(ValueError, match='mode'):
+        load_map(tmp_path / 'map.yaml')
+    with pytest.raises(ValueError, match='raw grid values'):
+        MapData(np.array([[-1]], dtype=np.int8), 0.1, (0, 0, 0), raw=True).validate()
+    # A trinary map still needs -1, 0 or 100, also with an explicit mode.
+    save_map(grid(), tmp_path / 'trinary.yaml')
+    text = (tmp_path / 'trinary.yaml').read_text(encoding='utf-8')
+    (tmp_path / 'trinary.yaml').write_text('mode: trinary\n' + text, encoding='utf-8')
+    np.testing.assert_array_equal(load_map(tmp_path / 'trinary.yaml').cells, grid().cells)

@@ -41,8 +41,13 @@ def main(argv=None):
         elif args.command == 'info':
             print(f'width: {grid.cells.shape[1]}\nheight: {grid.cells.shape[0]}\nresolution: {grid.resolution}')
             print(f'origin: {list(grid.origin)}')
-            for value, name in ((0, 'free'), (100, 'occupied'), (-1, 'unknown')):
-                print(f'{name}: {np.count_nonzero(grid.cells == value)}')
+            if grid.raw:  # mode: raw, e.g. a zone layer: the count of every value
+                values, counts = np.unique(grid.cells, return_counts=True)
+                for value, count in zip(values, counts, strict=True):
+                    print(f'value {value}: {count}')
+            else:
+                for value, name in ((0, 'free'), (100, 'occupied'), (-1, 'unknown')):
+                    print(f'{name}: {np.count_nonzero(grid.cells == value)}')
         elif args.command == 'crop':
             save_map(crop(grid, args.x, args.y, args.width, args.height), args.output)
         elif args.command == 'downsample':
