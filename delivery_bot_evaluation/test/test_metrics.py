@@ -99,6 +99,16 @@ def test_static_clearance_with_a_map():
     assert static == pytest.approx(3.025 - 2.575 - 0.025)
 
 
+
+def test_static_clearance_uses_the_window_that_contains_the_robot():
+    """delivery_bot_core#73: a chunked map's /map window moves; a later window elsewhere must not hide the wall."""
+    occupied = np.zeros((200, 200), dtype=bool)
+    occupied[:, 160] = True
+    windows = [ev.Event(0, ev.MAP, ev.OccupancyMap(0.05, ev.Pose2(-5.0, -5.0), occupied)),
+               ev.Event(0, ev.MAP, ev.OccupancyMap(0.05, ev.Pose2(100.0, -5.0), np.zeros((200, 200), dtype=bool)))]
+    static = evaluate(scenario() + windows)['metrics']['clearance']['static_min_m']
+    assert static == pytest.approx(3.025 - 2.575 - 0.025)
+
 def test_cpu_is_passed_through_and_failed_runs_are_not_successful():
     run = Run(0, 0, (2.0, 0.0), [(0, state(0, ev.HALT, detail='new goal').data),
                                   (ns(1), state(1, ev.FAILED).data)], ns(1), 'failed')
