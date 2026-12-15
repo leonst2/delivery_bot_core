@@ -148,6 +148,15 @@ def test_update_waits_for_observations(monkeypatch):
         assert 0 < cell(costs, 2.55, 3.05) < 100  # predicted corridor (and inflation)
         assert cell(local_maps[-1], 2.55, 2.55) == cell(costs, 2.55, 2.55)
 
+        # The map window moves (a chunked map, delivery_bot_core#73): new origin, the obstacle layer stays.
+        global_maps.clear()
+        map_pub.publish(grid(40, 40, 0.1, 1.0, 1.0, [0] * 1600))
+        spin_until(node, lambda: bool(global_maps))
+        moved = global_maps[-1]
+        assert (moved.info.origin.position.x, moved.info.origin.position.y) == (1.0, 1.0)
+        assert cell(moved, 3.05, 2.55) == 100  # sensed obstacle kept
+        assert cell(moved, 1.05, 3.05) == 100  # track disc kept
+
         # Nothing catches up with a newer cloud: the update fails and names the late topics.
         perceive(20)
         spin_for(node, 0.3)

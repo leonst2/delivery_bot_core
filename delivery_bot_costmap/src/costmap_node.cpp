@@ -249,11 +249,16 @@ private:
     }
     const auto t0 = std::chrono::steady_clock::now();
     costmap_.set_static_map(*grid);
+    // A new map may be the chunked map's window moving with the robot (delivery_bot_core#73): keep the obstacle layer
+    // by re-applying the newest observation and tracks instead of publishing the static costs alone.
+    if (observation_ || !tracks_.empty()) {
+      costmap_.update(observation_ ? &*observation_ : nullptr, tracks_);
+    }
     const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - t0;
     map_status_.clear();
     RCLCPP_INFO(
-      get_logger(), "map %d x %d at %.3f m, static costs in %.0f ms", grid->width(), grid->height(), grid->resolution(),
-      ms.count());
+      get_logger(), "map %d x %d at %.3f m, origin (%.2f, %.2f), costs in %.0f ms", grid->width(), grid->height(),
+      grid->resolution(), grid->origin_x(), grid->origin_y(), ms.count());
     publish_locked(now());
   }
 

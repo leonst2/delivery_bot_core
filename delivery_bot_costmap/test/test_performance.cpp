@@ -19,10 +19,10 @@ namespace
 {
 
 // Blocks of buildings along a street grid, like the city.
-Grid city(double resolution)
+Grid city(double resolution, double size = 100.0)
 {
-  const int n = static_cast<int>(100.0 / resolution);
-  Grid map(n, n, resolution, -50.0, -50.0, std::int8_t{0});
+  const int n = static_cast<int>(size / resolution);
+  Grid map(n, n, resolution, -size / 2.0, -size / 2.0, std::int8_t{0});
   const int block = static_cast<int>(12.0 / resolution);
   const int street = static_cast<int>(8.0 / resolution);
   for (int y = 0; y < n; ++y) {
@@ -107,6 +107,19 @@ TEST(Performance, GlobalUpdateOfTheCityMap)
   const Inputs in = inputs(0.05);
   const double ms = best_ms([&] { costmap.update(&in.observation, in.tracks); });
   std::printf("100 x 100 m at 0.05 m: static %.1f ms, update %.2f ms\n", static_ms, ms);
+  expect_below(ms, 50.0);
+}
+
+// The window of a chunked map (delivery_bot_core#73): 3 x 3 chunks of 50 m. A window switch costs the static
+// costs plus one update (the obstacle layer is re-applied); the update itself stays regional.
+TEST(Performance, GlobalUpdateOfAChunkedMapWindow)
+{
+  dbcm::Costmap2D costmap;
+  const double static_ms = best_ms([&] { costmap.set_static_map(city(0.05, 150.0)); }, 1);
+  const Inputs in = inputs(0.05);
+  const double ms = best_ms([&] { costmap.update(&in.observation, in.tracks); });
+  std::printf("150 x 150 m window at 0.05 m: static %.1f ms, update %.2f ms\n", static_ms, ms);
+  EXPECT_EQ(costmap.global().width(), 3000);
   expect_below(ms, 50.0);
 }
 
