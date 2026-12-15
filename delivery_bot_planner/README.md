@@ -16,6 +16,7 @@ metrics and the step segmentation the executive uses (Python module `delivery_bo
 | --- | --- | --- | --- |
 | `/plan_path` | action `delivery_bot_interfaces/PlanPath` | server | One search at a time, on its own thread. Feedback: expanded nodes. |
 | `map_topic` (default `/costmap/global`) | `nav_msgs/OccupancyGrid`, transient-local | in | The costmap (#14) once it exists; set `map_topic: /map` to plan on the static map. Origin yaw must be 0. |
+| `coarse_map_topic` (default `/map/coarse`) | `nav_msgs/OccupancyGrid`, transient-local | in | A chunked map's whole area at 0.25 m (delivery_bot_core#73), for goals outside the `map_topic` window (see Algorithm). Width 0: no coarse map. Empty parameter: not subscribed. |
 | `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | in | Only for starts with an empty `frame_id`: `map → … → base_link`, latest transforms. |
 | `/plan` | `nav_msgs/Path` (`map`), transient-local | out | Every successful result, as in the result (see Paths). |
 | `/heartbeat` | `delivery_bot_interfaces/Heartbeat` | out | 4 Hz on the steady clock. OK, also without a map (detail says so); WARN if a map was rejected. |
@@ -72,6 +73,16 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   `goal changed`, `off the path (d m, a deg)`, `blocked d m ahead`, `at a cusp`, `at the goal`, `no join`), and the
   node logs every search with its reason.
 
+- **Chunked maps (delivery_bot_core#73):** `/costmap/global` then covers only the map server's window (3 × 3 chunks
+  of 50 m around the robot). A goal in the window is searched there as before. A goal outside it, or a search in
+  the window that finds no path, is searched on the coarse map instead: its static costs (obstacles lethal,
+  inflation as the costmap computes it, `coarse.*` parameters) with the fine window laid over them, each coarse cell
+  inside the window replaced by its fine cells (lethal if any is, else unknown if any is, else the highest cost). The
+  lattice is 0.25 m either way, and coarse lethal cells cover every fine one, so a route found there is also free on
+  the window. Smoothing and validation use the same grid as the search. The kept route's check
+  (`reuse.check_window`) and the join use the fine window. The Augsburg coarse map (2800 × 1200) takes about 100 ms
+  for the costs and the overlay and 70–125 ms per 150–280 m route (`test_coarse_route.cpp`).
+
 ## Post-processing
 
 - **Smoothing** (`smoothing.hpp`): analytic shortcuts. From each waypoint (segment boundary), the farthest shortest
@@ -111,6 +122,8 @@ Hybrid-A* over (x, y, heading bin, driving direction):
 | `min_run_length` | 0.25 m | shortest direction run of a path (> the step controller's 0.05 m tolerance, ≤ one primitive) |
 | `smooth.enabled`, `smooth.window`, `smooth.passes` | true, 24, 3 | smoothing |
 | `reuse.check_window` | 5.0 m | stretch of a kept route that must be collision-free (from the robot) |
+| `coarse_map_topic` | `/map/coarse` | coarse map of a chunked map; empty: none |
+| `coarse.occupied_threshold`, `coarse.inflation.radius`, `coarse.inflation.decay` | 65, 1.0 m, 3.0 1/m | the coarse map's costs; keep them equal to the costmap's `occupied_threshold` and `inflation.*` |
 
 ## Tests and tuning
 

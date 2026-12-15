@@ -36,7 +36,7 @@ ros2 run delivery_bot_evaluation metrics_recorder --bag <bag dir> --output-dir /
 | `/plan` | `nav_msgs/Path` | planned length, cross-track error |
 | `/tracked_obstacles` | `delivery_bot_interfaces/TrackedObstacleArray` | tracking |
 | `/drive_cmd` | `delivery_bot_interfaces/AckermannCommand` | counted only (input check) |
-| `/map` | `nav_msgs/OccupancyGrid` (transient-local) | static clearance, when a map server publishes one |
+| `/map` | `nav_msgs/OccupancyGrid` (transient-local) | static clearance, when a map server publishes one. A chunked map's window moves (delivery_bot_core#73): the last 16 windows are kept, and each truth sample uses the newest one that contains it. |
 | `/evaluation/live` (out) | `std_msgs/String` | JSON summary of the active run and the last report, 1 Hz |
 
 All inputs are subscribed reliable (`/grid_step/state` and `/map` transient-local).
