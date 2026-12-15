@@ -1,5 +1,5 @@
 # Exported by Tools > City > Export Occupancy Map (delivery_bot_sim)
-# scenes: Assets/City/Augsburg/AugsburgCity.prefab
+# scenes: Assets/DeliveryBot/Scenes/CitySim.unity
 # frame: map = Unity world origin, axes ROS FLU
 # obstacle band: [0.08, 0.6] m above Unity Y = 0
 image: r02_c03.pgm
