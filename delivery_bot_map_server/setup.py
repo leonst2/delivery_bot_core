@@ -17,6 +17,8 @@ setup(
         # Chunked map of the Augsburg section (delivery_bot_core#73): index, coarse map and 50 m chunks.
         ('share/' + package_name + '/maps/augsburg', sorted(glob('maps/augsburg/*.*'))),
         ('share/' + package_name + '/maps/augsburg/chunks', sorted(glob('maps/augsburg/chunks/*.*'))),
+        ('share/' + package_name + '/maps/augsburg/zones', sorted(glob('maps/augsburg/zones/*.*'))),
+        ('share/' + package_name + '/maps/augsburg/zones/chunks', sorted(glob('maps/augsburg/zones/chunks/*.*'))),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

@@ -97,7 +97,7 @@ chunk_files:
   - r05_c13
 coarse: coarse.yaml
 coarse_resolution: 0.25
-layers: []
+layers: [zones]
 negate: 0
 occupied_thresh: 0.65
 free_thresh: 0.1

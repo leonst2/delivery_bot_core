@@ -212,6 +212,21 @@ def test_augsburg_map_is_consistent():
         assert (coarse == chunked.coarse.cells[row * 200:(row + 1) * 200, col * 200:(col + 1) * 200]).all()
 
 
+
+def test_augsburg_zone_layer_matches_the_map():
+    """The sim's zone export (delivery_bot_sim#108): same grid, and the scene's spawn points lie on sidewalk."""
+    chunked, zones = ChunkedMap(AUGSBURG), ChunkedMap(AUGSBURG, ZONES)
+    assert chunked.index.layers == (ZONES,)
+    assert zones.coarse.cells.shape == chunked.coarse.cells.shape
+    sidewalk = 3
+    for x, y in ((-105.5, 54.5), (-212.5, 101.5), (194.5, -41.5)):  # CitySim Spawn_Centre, Spawn_West, Spawn_East
+        centre = zones.index.chunk_of(x, y)
+        zones.activate(centre)
+        window = zones.window(centre)
+        col = int((x - window.origin[0]) / window.resolution)
+        row = int((y - window.origin[1]) / window.resolution)
+        assert window.cells[row, col] == sidewalk, (x, y)
+
 def test_index_lists_the_layers(tmp_path):
     assert load_index(write_map(tmp_path / 'plain')[0]).layers == ()
     assert load_index(write_map(tmp_path / 'zoned', zones=True)[0]).layers == (ZONES,)
