@@ -29,6 +29,16 @@ the launch shuts down.
 `params/common.yaml` is shared by sim and robot. `params/sim.yaml` may only hold simulation differences, which
 `test/test_params.py` enforces.
 
+`common.yaml` sets the zone codes the robot may drive on (`zones.allowed`, delivery_bot_core#65) for the costmap
+(`/map/zones`) and the planner (`/map/zones/coarse`); `test_params.py` checks that both lists are equal.
+
+| Topic | Publisher | Subscribers |
+| --- | --- | --- |
+| `/map` | map_server | costmap, localization, tracker, evaluation |
+| `/map/coarse` | map_server (chunked maps) | planner |
+| `/map/zones` | map_server (chunked maps with `layers: [zones]`) | costmap |
+| `/map/zones/coarse` | map_server (chunked maps with `layers: [zones]`) | planner |
+
 ## Health
 
 - Every stack node publishes `delivery_bot_interfaces/Heartbeat` on `/heartbeat` at >= 2 Hz. Python nodes use
