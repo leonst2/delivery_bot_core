@@ -170,3 +170,63 @@ def test_update_waits_for_observations(monkeypatch):
         process.terminate()
         output, _ = process.communicate(timeout=10)
         assert process.returncode in (0, -15), output
+
+
+def test_forbidden_zones_are_lethal(monkeypatch):
+    """delivery_bot_core#65: /map/zones cells outside zones.allowed are lethal, once zones and map match."""
+    monkeypatch.setenv('ROS_DOMAIN_ID', '91')
+    monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
+    args = [os.environ['COSTMAP_EXECUTABLE'], '--ros-args', '-p', 'zones.allowed:=[3, 4]']
+    process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    rclpy.init()
+    node = rclpy.create_node('costmap_zone_test')
+    global_maps, heartbeats = [], []
+    subscriptions = [
+        node.create_subscription(OccupancyGrid, '/costmap/global', global_maps.append, LATCHED),
+        node.create_subscription(Heartbeat, '/heartbeat', heartbeats.append, 10),
+    ]
+    map_pub = node.create_publisher(OccupancyGrid, '/map', LATCHED)
+    zones_pub = node.create_publisher(OccupancyGrid, '/map/zones', LATCHED)
+
+    def zones(x, y):
+        """4 x 4 m at 0.1 m: sidewalk (3) below y = 2 m, street (2) above, a traffic island (6) at the top right."""
+        data = [3] * 800 + [2] * 800
+        data[39 * 40 + 39] = 6
+        return grid(40, 40, 0.1, x, y, data)
+
+    try:
+        spin_until(node, lambda: map_pub.get_subscription_count() > 0 and zones_pub.get_subscription_count() > 0)
+        zones_pub.publish(zones(0.0, 0.0))
+        map_pub.publish(grid(40, 40, 0.1, 0.0, 0.0, [0] * 1600))
+        spin_until(node, lambda: global_maps and cell(global_maps[-1], 1.05, 3.05) == 100)
+        costs = global_maps[-1]
+        assert cell(costs, 1.05, 2.05) == 100  # street
+        assert cell(costs, 3.95, 3.95) == 100  # traffic island: not in zones.allowed here
+        assert 0 < cell(costs, 1.05, 1.95) < 100  # sidewalk next to the street: inflated
+        assert cell(costs, 1.05, 0.05) < cell(costs, 1.05, 1.55)
+
+        # The window moves: the map first, its zones after. The costs wait for the matching zones.
+        global_maps.clear()
+        map_pub.publish(grid(40, 40, 0.1, 2.0, 0.0, [0] * 1600))
+        spin_until(node, lambda: any(h.node == 'costmap' and h.status == Heartbeat.WARN
+                                     and h.detail == 'waiting for /map/zones matching /map' for h in heartbeats))
+        assert not global_maps
+        zones_pub.publish(zones(2.0, 0.0))
+        spin_until(node, lambda: bool(global_maps))
+        assert global_maps[-1].info.origin.position.x == 2.0
+        assert cell(global_maps[-1], 3.05, 3.05) == 100
+
+        # The map has no zone layer any more (an empty grid): only the static map counts.
+        global_maps.clear()
+        zones_pub.publish(grid(0, 0, 0.1, 0.0, 0.0, []))
+        spin_until(node, lambda: bool(global_maps))
+        assert cell(global_maps[-1], 3.05, 3.05) == 0
+        spin_until(node, lambda: heartbeats and heartbeats[-1].node == 'costmap'
+                   and heartbeats[-1].status == Heartbeat.OK)
+        assert subscriptions
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+        process.terminate()
+        output, _ = process.communicate(timeout=10)
+        assert process.returncode in (0, -15), output

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "delivery_bot_collision/distance_field.hpp"
@@ -65,6 +66,11 @@ void CostmapParams::validate() const
   }
   inflation().validate();
   prediction.validate();
+  for (const int code : zones_allowed) {
+    if (code < 0 || code > 100) {
+      throw std::invalid_argument("CostmapParams: zone codes must be in 0 ... 100");
+    }
+  }
 }
 
 std::vector<std::int8_t> inflate_lethal(const Grid & obstacles, const dbc::InflationParams & params)
@@ -102,14 +108,17 @@ Grid window(const Grid & grid, double center_x, double center_y, double size)
 }
 
 Costmap2D::Costmap2D(CostmapParams params)
-: params_(params)
+: params_(std::move(params))
 {
   params_.validate();
 }
 
-void Costmap2D::set_static_map(const Grid & map)
+void Costmap2D::set_static_map(const Grid & map, const Grid * zones)
 {
   Grid costs = static_layer(map, params_.occupied_threshold);
+  if (zones != nullptr) {
+    apply_zones(costs, *zones, params_.zones_allowed);
+  }
   const auto inflated = inflate_lethal(costs, params_.inflation());
   for (int y = 0; y < costs.height(); ++y) {
     for (int x = 0; x < costs.width(); ++x) {

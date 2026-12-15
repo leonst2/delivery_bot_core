@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 #include "delivery_bot_costmap/costmap2d.hpp"
@@ -185,4 +186,39 @@ TEST(Window, OutsideTheMapIsUnknown)
   EXPECT_EQ(local.at(5, 5), 7);
   EXPECT_EQ(local.at(9, 9), 7);
   EXPECT_EQ(local.at(4, 5), dbcm::kUnknown);
+}
+
+TEST(Costmap2D, ForbiddenZonesAreLethalBeforeTheInflation)  // NOLINT(readability-function-cognitive-complexity)
+{
+  // 4 x 4 m at 0.1 m, all free; zones: a street in the upper half, a sidewalk below.
+  const Grid map(40, 40, 0.1, 0.0, 0.0, std::int8_t{0});
+  Grid zones(40, 40, 0.1, 0.0, 0.0, std::int8_t{3});
+  for (int y = 20; y < 40; ++y) {
+    for (int x = 0; x < 40; ++x) {
+      zones.set(x, y, 2);
+    }
+  }
+  dbcm::Costmap2D costmap;
+  costmap.set_static_map(map, &zones);
+  const Grid & costs = costmap.static_costs();
+  EXPECT_EQ(costs.at(20, 20), dbcm::kLethal);
+  EXPECT_EQ(costs.at(20, 39), dbcm::kLethal);
+  // The street is inflated like a wall: the cost falls towards the sidewalk's far edge.
+  EXPECT_GT(costs.at(20, 19), costs.at(20, 15));
+  EXPECT_GT(costs.at(20, 15), costs.at(20, 11));
+  EXPECT_LT(costs.at(20, 19), dbcm::kLethal);
+  EXPECT_EQ(costs.at(20, 5), dbcm::kFree);  // 1.5 m away: beyond the 1 m inflation radius
+  // An update keeps the zones (they are part of the static cache).
+  costmap.update(nullptr, {});
+  EXPECT_EQ(costmap.global().at(20, 30), dbcm::kLethal);
+
+  // Without zones the map is all free; a grid of another geometry is rejected.
+  costmap.set_static_map(map);
+  EXPECT_EQ(costmap.static_costs().at(20, 30), dbcm::kFree);
+  const Grid shifted(40, 40, 0.1, 0.1, 0.0, std::int8_t{2});
+  EXPECT_THROW(costmap.set_static_map(map, &shifted), std::invalid_argument);
+
+  dbcm::CostmapParams params;
+  params.zones_allowed = {101};
+  EXPECT_THROW(dbcm::Costmap2D{params}, std::invalid_argument);
 }

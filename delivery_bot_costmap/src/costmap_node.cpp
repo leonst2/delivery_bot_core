@@ -1,6 +1,7 @@
 // Layered costmap node (delivery_bot_core#14): /costmap/global and the rolling /costmap/local from the static map,
 // the rolling occupancy grid and the tracked obstacles. /costmap/update rebuilds both once every observation received
 // before the call has arrived (see update_barrier.hpp); update_period > 0 also rebuilds them periodically.
+// /map/zones (delivery_bot_core#65) makes the cells of forbidden zones lethal in the static layer.
 
 #include <algorithm>
 #include <array>
@@ -174,6 +175,7 @@ public:
     const bool stereo_enabled = declare_parameter("stereo_enabled", false);
     const double update_period = declare_parameter("update_period", 0.0);
     const double heartbeat_period = declare_parameter("heartbeat_period", 0.25);
+    zones_enabled_ = declare_parameter("zones.enabled", true);
 
     // Inputs in one group, updates in a second, heartbeats in a third: an update waiting for its barrier must not
     // block the messages it waits for, nor the heartbeat.
@@ -185,6 +187,10 @@ public:
 
     const auto latched = rclcpp::QoS(1).transient_local().reliable();
     map_sub_ = create_subscription<OccupancyGrid>("/map", latched, [this](const OccupancyGrid & m) { on_map(m); }, in);
+    if (zones_enabled_) {
+      zones_sub_ =
+        create_subscription<OccupancyGrid>("/map/zones", latched, [this](const OccupancyGrid & m) { on_zones(m); }, in);
+    }
     occupancy_sub_ = create_subscription<OccupancyGrid>(
       "/occupancy/local", rclcpp::QoS(1).reliable(), [this](const OccupancyGrid & m) { on_occupancy(m); }, in);
     tracks_sub_ = create_subscription<TrackedObstacleArray>(
@@ -234,6 +240,12 @@ private:
     p.prediction.cost_end =
       static_cast<int>(declare_parameter("prediction.cost_end", static_cast<std::int64_t>(p.prediction.cost_end)));
     p.prediction.stationary_speed = declare_parameter("prediction.stationary_speed", p.prediction.stationary_speed);
+    // The zone codes the robot may drive on (delivery_bot_core#65); keep them equal to the planner's zones.allowed.
+    const std::vector<std::int64_t> allowed_default(p.zones_allowed.begin(), p.zones_allowed.end());
+    p.zones_allowed.clear();
+    for (const std::int64_t code : declare_parameter("zones.allowed", allowed_default)) {
+      p.zones_allowed.push_back(static_cast<int>(std::clamp<std::int64_t>(code, -1, 101)));  // validate() rejects
+    }
     return p;
   }
 
@@ -247,18 +259,54 @@ private:
       RCLCPP_WARN(get_logger(), "%s", map_status_.c_str());
       return;
     }
+    map_status_.clear();
+    rebuild_static_locked(map_.emplace(std::move(*grid)));
+  }
+
+  /// /map/zones: the zone layer of the map (delivery_bot_core#65). Width 0: the map has none (any more).
+  void on_zones(const OccupancyGrid & message)  // NOLINT(readability-function-cognitive-complexity): log macros
+  {
+    std::optional<Grid> grid;
+    std::string error;
+    if (message.info.width > 0 && message.info.height > 0) {
+      grid = from_message(message, error);
+      if (!grid) {
+        RCLCPP_WARN(get_logger(), "/map/zones rejected: %s", error.c_str());
+        return;
+      }
+    }
+    const std::lock_guard<std::mutex> lock(mutex_);
+    zones_ = std::move(grid);
+    RCLCPP_INFO(
+      get_logger(), "%s", zones_ ? "zone layer received" : "no zone layer: the static map alone sets the costs");
+    if (map_) {
+      rebuild_static_locked(*map_);
+    }
+  }
+
+  /// The static layer from `map` (the newest /map) and /map/zones. The map server publishes the zone window right
+  /// before the map window, but they may arrive in either order: while their geometries differ, the old costs stay.
+  void rebuild_static_locked(const Grid & map)  // NOLINT(readability-function-cognitive-complexity): log macros
+  {
+    if (zones_ && !same_geometry(map, *zones_)) {
+      if (zones_status_.empty()) {
+        RCLCPP_INFO(get_logger(), "/map/zones and /map differ in geometry: waiting for the matching one");
+      }
+      zones_status_ = "waiting for /map/zones matching /map";
+      return;
+    }
+    zones_status_.clear();
     const auto t0 = std::chrono::steady_clock::now();
-    costmap_.set_static_map(*grid);
+    costmap_.set_static_map(map, zones_ ? &*zones_ : nullptr);
     // A new map may be the chunked map's window moving with the robot (delivery_bot_core#73): keep the obstacle layer
     // by re-applying the newest observation and tracks instead of publishing the static costs alone.
     if (observation_ || !tracks_.empty()) {
       costmap_.update(observation_ ? &*observation_ : nullptr, tracks_);
     }
     const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - t0;
-    map_status_.clear();
     RCLCPP_INFO(
-      get_logger(), "map %d x %d at %.3f m, origin (%.2f, %.2f), costs in %.0f ms", grid->width(), grid->height(),
-      grid->resolution(), grid->origin_x(), grid->origin_y(), ms.count());
+      get_logger(), "map %d x %d at %.3f m, origin (%.2f, %.2f)%s, costs in %.0f ms", map.width(), map.height(),
+      map.resolution(), map.origin_x(), map.origin_y(), zones_ ? " with zones" : "", ms.count());
     publish_locked(now());
   }
 
@@ -395,6 +443,9 @@ private:
       if (!map_status_.empty()) {
         message.status = Heartbeat::WARN;
         message.detail = map_status_;
+      } else if (!zones_status_.empty()) {
+        message.status = Heartbeat::WARN;
+        message.detail = zones_status_;
       } else if (!costmap_.has_map()) {
         // OK without a map: the stack also runs (in CI) before a map server publishes one.
         message.detail = "waiting for /map";
@@ -415,15 +466,19 @@ private:
   std::condition_variable changed_;
   Costmap2D costmap_;
   UpdateBarrier barrier_;
+  std::optional<Grid> map_;    // the newest /map
+  std::optional<Grid> zones_;  // the newest /map/zones, none without a zone layer
   std::optional<Grid> observation_;
   std::vector<Track> tracks_;
   PlanarTree tf_;
   std::optional<std::int64_t> last_perception_;
   std::string map_status_;
+  std::string zones_status_;  // non-empty while /map/zones doesn't match /map
   std::string update_status_{"no update yet"};
   bool update_failed_{false};
   bool have_pose_{true};
 
+  bool zones_enabled_{true};
   double local_size_{10.0};
   double update_timeout_{2.0};
   std::string map_frame_;
@@ -433,6 +488,7 @@ private:
   rclcpp::CallbackGroup::SharedPtr updates_;
   rclcpp::CallbackGroup::SharedPtr heartbeats_;
   rclcpp::Subscription<OccupancyGrid>::SharedPtr map_sub_;
+  rclcpp::Subscription<OccupancyGrid>::SharedPtr zones_sub_;  // null with zones.enabled false
   rclcpp::Subscription<OccupancyGrid>::SharedPtr occupancy_sub_;
   rclcpp::Subscription<TrackedObstacleArray>::SharedPtr tracks_sub_;
   rclcpp::Subscription<PointCloud2>::SharedPtr points_sub_;

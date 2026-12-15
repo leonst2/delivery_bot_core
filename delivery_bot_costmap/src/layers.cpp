@@ -1,6 +1,7 @@
 #include "delivery_bot_costmap/layers.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -57,6 +58,34 @@ Grid static_layer(const Grid & map, int occupied_threshold)
     return classify(value, occupied_threshold);
   });
   return {map.width(), map.height(), map.resolution(), map.origin_x(), map.origin_y(), std::move(data)};
+}
+
+bool same_geometry(const Grid & a, const Grid & b)
+{
+  constexpr double kTolerance = 1e-6;
+  return a.width() == b.width() && a.height() == b.height() &&
+         std::abs(a.resolution() - b.resolution()) <= kTolerance &&
+         std::abs(a.origin_x() - b.origin_x()) <= kTolerance && std::abs(a.origin_y() - b.origin_y()) <= kTolerance;
+}
+
+void apply_zones(Grid & costs, const Grid & zones, const std::vector<int> & allowed)
+{
+  if (!same_geometry(costs, zones)) {
+    throw std::invalid_argument("apply_zones: the zone grid must have the map's geometry");
+  }
+  // One flag per possible cell value (-128 ... 127): forbidden codes. 0 (no data) and invalid values stay allowed.
+  std::array<bool, 256> forbidden{};
+  for (int code = kZoneNoData + 1; code <= 100; ++code) {
+    forbidden[static_cast<std::uint8_t>(code)] = std::find(allowed.begin(), allowed.end(), code) == allowed.end();
+  }
+  const auto & codes = zones.data();
+  for (int y = 0; y < costs.height(); ++y) {
+    for (int x = 0; x < costs.width(); ++x) {
+      if (forbidden[static_cast<std::uint8_t>(codes[costs.index(x, y)])]) {
+        costs.set(x, y, kLethal);
+      }
+    }
+  }
 }
 
 void apply_observation(Grid & master, const Grid & observation, int occupied_threshold)
