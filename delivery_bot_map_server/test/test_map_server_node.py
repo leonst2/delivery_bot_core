@@ -176,3 +176,75 @@ def test_slow_startup_load_keeps_heartbeats(tmp_path, monkeypatch):
         node.destroy_node()
         server.destroy_node()
         rclpy.shutdown()
+
+
+def test_chunked_map_window_follows_the_robot(tmp_path):
+    """delivery_bot_core#73: /load_map by name, /map is the window, /map/coarse the whole map, TF moves the window."""
+    from geometry_msgs.msg import TransformStamped
+    from test_chunked_map import N, RES, write_map
+    from tf2_msgs.msg import TFMessage
+
+    write_map(tmp_path / 'maps' / 'town')
+    single = tmp_path / 'single.yaml'
+    save_map(MapData(np.array([[0, 100]], dtype=np.int8), 0.1, (0, 0, 0)), single)
+    os.environ['ROS_DOMAIN_ID'] = '137'
+    rclpy.init(args=['--ros-args', '-p', f'maps_dir:={tmp_path / "maps"}', '-p', 'chunk_hysteresis:=0.4'])
+    server = MapServer()
+    node = Node('chunked_map_test_client')
+    executor = SingleThreadedExecutor()
+    executor.add_node(server)
+    executor.add_node(node)
+    qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+    maps, coarse = [], []
+    subscriptions = [node.create_subscription(OccupancyGrid, '/map', maps.append, qos),
+                     node.create_subscription(OccupancyGrid, '/map/coarse', coarse.append, qos)]
+    tf = node.create_publisher(TFMessage, '/tf', 10)
+    client = node.create_client(LoadMap, '/load_map')
+
+    def request(name):
+        req = LoadMap.Request()
+        req.map_path = name
+        future = client.call_async(req)
+        spin_until(executor, future.done)
+        return future.result()
+
+    def move(x, y):
+        t = TransformStamped()
+        t.header.frame_id = 'map'
+        t.child_frame_id = 'base_link'
+        t.transform.translation.x = x
+        t.transform.translation.y = y
+        t.transform.rotation.w = 1.0
+        tf.publish(TFMessage(transforms=[t]))
+
+    try:
+        spin_until(executor, client.service_is_ready)
+        assert not request('nowhere').success
+        assert request('town').success
+        spin_until(executor, lambda: maps and coarse)
+        # No pose yet: the window is centred on the chunk of the map origin, (0, 1) (x [-1, 1), y [-1, 1)).
+        assert (maps[-1].info.width, maps[-1].info.height) == (3 * N, 3 * N)
+        assert maps[-1].info.resolution == pytest.approx(RES)
+        assert (maps[-1].info.origin.position.x, maps[-1].info.origin.position.y) == (-3.0, -3.0)
+        assert (coarse[-1].info.width, coarse[-1].info.height) == (8, 6)
+        count = len(maps)
+        move(0.5, 0.5)  # same chunk
+        move(1.3, 0.5)  # past the border, inside the hysteresis
+        for _ in range(10):
+            executor.spin_once(timeout_sec=0.05)
+        assert len(maps) == count
+        move(1.5, 2.5)  # chunk (1, 2)
+        spin_until(executor, lambda: len(maps) > count)
+        assert (maps[-1].info.origin.position.x, maps[-1].info.origin.position.y) == (-1.0, -1.0)
+        assert sorted(server._chunked[0].loaded) == [(0, 2), (1, 1), (1, 2), (1, 3), (2, 2)]
+        assert request(str(single)).success
+        spin_until(executor, lambda: coarse[-1].info.width == 0)
+        assert (maps[-1].info.width, maps[-1].info.height) == (2, 1)
+        assert subscriptions
+    finally:
+        executor.remove_node(node)
+        executor.remove_node(server)
+        executor.shutdown(timeout_sec=0)
+        node.destroy_node()
+        server.destroy_node()
+        rclpy.shutdown()

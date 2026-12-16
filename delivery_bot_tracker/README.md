@@ -20,7 +20,7 @@ The algorithms are a ROS-free library (`src/lib.rs`), so `cargo test` covers the
 | `/perception/points` | `sensor_msgs/PointCloud2` (`base_link`) | in | Scan points from the scan filter (#9). Each cloud is one perception cycle. |
 | `/stereo/points` | `sensor_msgs/PointCloud2` | in, optional | Stereo points (#10). Only points with `min_z` ≤ z ≤ `max_z` are used. |
 | `/perception/side_points` | `sensor_msgs/PointCloud2` (`base_link`) | in, optional | One ground point per object seen by the side cameras (#33). |
-| `/map` | `nav_msgs/OccupancyGrid` | in, transient-local | Static map (#12). Points near occupied cells are static. |
+| `/map` | `nav_msgs/OccupancyGrid` | in, transient-local | Static map (#12). Points near occupied cells are static. A chunked map's moving window (delivery_bot_core#73) simply replaces it; points outside the window are never static. |
 | `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | in | `map → odom` (#8), `odom → base_link` (#7). Any cloud frame with a TF chain to `map` works. |
 | `/tracked_obstacles` | `delivery_bot_interfaces/TrackedObstacleArray` (`map`) | out | Confirmed tracks sorted by id, once per `/perception/points` cloud, stamped with that cloud's stamp. |
 | `/heartbeat` | `delivery_bot_interfaces/Heartbeat` | out | 4 Hz on the steady clock. |

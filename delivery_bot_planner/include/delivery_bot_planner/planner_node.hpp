@@ -21,12 +21,14 @@
 
 #include "delivery_bot_collision/collision_checker.hpp"
 #include "delivery_bot_collision/footprint.hpp"
+#include "delivery_bot_collision/grid.hpp"
+#include "delivery_bot_costmap/costmap2d.hpp"
 #include "delivery_bot_geometry/path.hpp"
 #include "delivery_bot_geometry/se2.hpp"
 #include "delivery_bot_planner/hybrid_astar.hpp"
-#include "delivery_bot_planner/replan.hpp"
 #include "delivery_bot_planner/planar_tf.hpp"
 #include "delivery_bot_planner/planner_params.hpp"
+#include "delivery_bot_planner/replan.hpp"
 #include "delivery_bot_planner/smoothing.hpp"
 
 namespace delivery_bot_planner
@@ -42,12 +44,15 @@ public:
 
 private:
   void on_map(const nav_msgs::msg::OccupancyGrid & map);
+  /// /map/coarse (delivery_bot_core#73): its costs, for routes to goals outside the costmap window.
+  void on_coarse_map(const nav_msgs::msg::OccupancyGrid & map);
   void on_tf(const tf2_msgs::msg::TFMessage & message);
   void publish_heartbeat();
   // What a request needs from the shared state, copied under the lock.
   struct Snapshot
   {
     std::shared_ptr<HybridAStar> planner;
+    std::shared_ptr<const delivery_bot_collision::Grid> coarse;  // coarse map costs, or null
     std::optional<delivery_bot_geometry::Pose2> start;
     std::optional<delivery_bot_geometry::Path> previous_path;
     delivery_bot_geometry::Pose2 previous_goal;
@@ -55,15 +60,17 @@ private:
 
   [[nodiscard]] Snapshot snapshot(const PlanPath::Goal & goal);
   [[nodiscard]] std::uint8_t check_request(const Snapshot & snap, const PlanPath::Goal & goal) const;
-  /// The reused previous path (`replan_reason` empty) or a fresh search (`replan_reason` says why).
+  /// The reused previous path (`replan_reason` empty) or a fresh search (`replan_reason` says why). `used` is the
+  /// planner whose map the result was found on: the fine window's, or the coarse map's.
   [[nodiscard]] PlanResult search(
     const Snapshot & snap, const delivery_bot_geometry::Pose2 & target, const std::shared_ptr<GoalHandle> & goal_handle,
-    std::chrono::steady_clock::time_point started, std::string & replan_reason) const;
+    std::chrono::steady_clock::time_point started, std::string & replan_reason,
+    std::shared_ptr<const HybridAStar> & used) const;
   void execute(const std::shared_ptr<GoalHandle> & goal_handle);
   /// Smooths and validates a found path, fills the result from it and logs its metrics; returns the final path.
   /// Smooths a searched path (a reused one is smooth already) and fills the result's metrics.
   delivery_bot_geometry::Path post_process(
-    const Snapshot & snap, const PlanResult & planned, bool reused, PlanPath::Result & result) const;
+    const HybridAStar & planner, const PlanResult & planned, bool reused, PlanPath::Result & result) const;
   [[nodiscard]] nav_msgs::msg::Path to_message(const delivery_bot_geometry::Path & path) const;
   /// viz: the search tree of a search (not of a reused path) on /viz/planner/search_tree (delivery_bot_core#6).
   void publish_tree(
@@ -81,8 +88,10 @@ private:
   SmoothParams smooth_params_;
   delivery_bot_collision::FootprintParams footprint_params_;
   delivery_bot_collision::CheckerParams checker_params_;
+  delivery_bot_costmap::CostmapParams coarse_params_;
 
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_subscription_;
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr coarse_subscription_;  // null without a topic
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_subscription_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_static_subscription_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr plan_publisher_;
@@ -91,8 +100,9 @@ private:
   rclcpp::TimerBase::SharedPtr heartbeat_timer_;
   rclcpp_action::Server<PlanPath>::SharedPtr action_server_;
 
-  std::mutex state_mutex_;                // guards everything below
-  std::shared_ptr<HybridAStar> planner_;  // rebuilt for every new map
+  std::mutex state_mutex_;                                            // guards everything below
+  std::shared_ptr<HybridAStar> planner_;                              // rebuilt for every new map
+  std::shared_ptr<const delivery_bot_collision::Grid> coarse_costs_;  // /map/coarse costs, null without one
   std::string map_status_{"no map received yet"};
   bool map_problem_{false};
   PlanarTf tf_;

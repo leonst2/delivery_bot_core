@@ -13,6 +13,7 @@
   <depend>eigen</depend>
   <depend>delivery_bot_geometry</depend>
   <depend>delivery_bot_collision</depend>
+  <depend>delivery_bot_costmap</depend>
   <depend>delivery_bot_interfaces</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_action</depend>

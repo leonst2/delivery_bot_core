@@ -80,7 +80,7 @@ def _entries(run: Run, value: int) -> list[tuple[int, int]]:
     return out
 
 
-def compute(run: Run, events: list[ev.Event], grid: ev.OccupancyMap | None, params: Params,
+def compute(run: Run, events: list[ev.Event], grid: ev.OccupancyMap | list[ev.OccupancyMap] | None, params: Params,
             cpu: dict[str, float] | None = None) -> tuple[dict, list[str]]:
     """Metrics of one closed run from the events between run start - margin and run end + margin (any order)."""
     notes: list[str] = []
@@ -156,9 +156,10 @@ def compute(run: Run, events: list[ev.Event], grid: ev.OccupancyMap | None, para
             d = footprint.distance(pose, [o.x for o in objects], [o.y for o in objects])
             dynamic.append(min(float(di) - o.radius for di, o in zip(d, objects, strict=True)))
     static = None
-    if grid is not None and truth_in_run:
-        static = min(map_clearance(footprint, p, grid, params.clearance_search) for p in truth_in_run)
-    elif grid is None:
+    grids = [] if grid is None else (list(grid) if isinstance(grid, list) else [grid])
+    if grids and truth_in_run:
+        static = min(map_clearance(footprint, p, _grid_at(grids, p), params.clearance_search) for p in truth_in_run)
+    elif not grids:
         notes.append('no /map: static clearance not computed')
     m['clearance'] = {'dynamic_min_m': min(dynamic, default=None), 'static_min_m': static}
 
@@ -194,6 +195,16 @@ def compute(run: Run, events: list[ev.Event], grid: ev.OccupancyMap | None, para
         if not inputs.within(topic, start, end):
             notes.append(f'no {topic} during the run')
     return m, notes
+
+
+def _grid_at(grids: list[ev.OccupancyMap], pose) -> ev.OccupancyMap:
+    """The newest map that contains `pose` (a chunked map's windows, delivery_bot_core#73), else the newest."""
+    for grid in reversed(grids):
+        rows, cols = grid.occupied.shape
+        if (0 <= pose.x - grid.origin.x < cols * grid.resolution
+                and 0 <= pose.y - grid.origin.y < rows * grid.resolution):
+            return grid
+    return grids[-1]
 
 
 def _move_windows(run: Run):

@@ -13,7 +13,7 @@ static map, the sensed obstacles and the predicted paths of tracked obstacles.
 
 | Name | Type | Direction | Notes |
 | --- | --- | --- | --- |
-| `/map` | `nav_msgs/OccupancyGrid` (transient-local) | in | static layer; origin yaw must be 0 |
+| `/map` | `nav_msgs/OccupancyGrid` (transient-local) | in | static layer; origin yaw must be 0. With a chunked map (delivery_bot_core#73) it is the window around the robot, so `/costmap/global` covers only that window (150 × 150 m); a new window rebuilds the static layer and re-applies the newest observation and tracks, so the obstacle layer stays. |
 | `/occupancy/local` | `nav_msgs/OccupancyGrid` (`map`) | in | obstacle layer, the newest rolling window (#13) |
 | `/tracked_obstacles` | `delivery_bot_interfaces/TrackedObstacleArray` (`map`) | in | prediction layer (#11) |
 | `/perception/points`, `/stereo/points` | `sensor_msgs/PointCloud2` | in | stamps only, for the update barrier (stereo with `stereo_enabled`) |
@@ -64,7 +64,8 @@ cached. An update copies the cache and re-inflates only the region the observati
 reach. The inflation of a union of obstacles is the maximum of their inflations, so this is exact, which
 `RegionalUpdateMatchesFullRecomputation` checks. The cost of an update depends on the window size, not on the map
 size. The `Performance` gtests print the times. The limits are < 50 ms global (100 × 100 m at 0.1 m, also asserted for
-the city's 0.05 m) and < 5 ms local, asserted in optimised builds outside CI.
+the city's 0.05 m and a chunked map's 150 × 150 m window at 0.05 m) and < 5 ms local, asserted in optimised builds
+outside CI. A window switch costs the static layer once (`GlobalUpdateOfAChunkedMapWindow` prints it).
 
 ## Parameters
 

@@ -120,6 +120,18 @@ impl Mcl {
         }
     }
 
+    /// Replaces the likelihood field and keeps the particles (delivery_bot_core#73: a chunked map's window moved, so
+    /// the map around the robot is the same). The map-wide search starts over on the new field.
+    pub fn set_field(&mut self, field: LikelihoodField) {
+        #[allow(clippy::cast_possible_truncation)]
+        let mut search_order: Vec<u32> = (0..field.candidates().len() as u32).collect();
+        self.rng.shuffle(&mut search_order);
+        self.field = field;
+        self.search_order = search_order;
+        self.search_cursor = 0;
+        self.searched = 0;
+    }
+
     #[must_use]
     pub fn particles(&self) -> &[Particle] {
         &self.particles

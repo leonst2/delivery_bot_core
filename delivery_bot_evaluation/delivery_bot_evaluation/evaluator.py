@@ -12,6 +12,8 @@ from delivery_bot_evaluation import events as ev
 from delivery_bot_evaluation import metrics, report
 from delivery_bot_evaluation.runs import Run, RunSegmenter
 
+MAX_GRIDS = 16  # /map windows kept for the static clearance
+
 
 class Evaluator:
     def __init__(self, params: metrics.Params, source: str, timeout_s: float = 0.0,
@@ -21,7 +23,9 @@ class Evaluator:
         self.segmenter = RunSegmenter(int(timeout_s * 1e9))
         self.cpu_sampler = cpu_sampler
         self.margin = int(params.margin * 1e9)
-        self.grid: ev.OccupancyMap | None = None
+        # Every /map seen, newest last: a chunked map's window moves with the robot (delivery_bot_core#73), so a run
+        # may span several. Bounded: the oldest are dropped.
+        self.grids: list[ev.OccupancyMap] = []
         self.buffer: list[ev.Event] = []
         self.pending: list[tuple[Run, dict | None, dict | None]] = []  # (run, cpu at start, cpu at end)
         self.latest: int | None = None  # newest stamp of any input except /map
@@ -40,7 +44,7 @@ class Evaluator:
         if event.topic == ev.TRUTH and (self.clock is None or event.stamp > self.clock):
             self.clock = event.stamp
         if event.topic == ev.MAP:
-            self.grid = event.data
+            self.grids = [*self.grids[-(MAX_GRIDS - 1):], event.data]
         elif event.topic == ev.STATE:
             before = self.segmenter.active
             self._closed(self.segmenter.feed(event.stamp, event.data))
@@ -99,7 +103,7 @@ class Evaluator:
         cpu = None
         if cpu_start is not None and cpu_end is not None:
             cpu = {node: max(cpu_end[node] - cpu_start[node], 0.0) for node in sorted(cpu_end) if node in cpu_start}
-        values, notes = metrics.compute(run, window, self.grid, self.params, cpu)
+        values, notes = metrics.compute(run, window, self.grids, self.params, cpu)
         counts = {topic: 0 for topic in ev.TOPICS if topic not in (ev.MAP, ev.STATE)}
         for e in window:
             if run.start <= e.stamp <= run.end:

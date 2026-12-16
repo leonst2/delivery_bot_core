@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -71,11 +72,16 @@ protected:
   void SetUp() override
   {
     rclcpp::NodeOptions options;
-    options.parameter_overrides({{"map_topic", std::string("/test/map")}, {"default_time_limit", 5.0}, {"viz", viz()}});
+    options.parameter_overrides(
+      {{"map_topic", std::string("/test/map")},
+       {"coarse_map_topic", std::string("/test/map/coarse")},
+       {"default_time_limit", 5.0},
+       {"viz", viz()}});
     planner_ = std::make_shared<delivery_bot_planner::PlannerNode>(options);
     helper_ = std::make_shared<rclcpp::Node>("planner_test_helper");
     const auto latched = rclcpp::QoS(1).transient_local().reliable();
     map_publisher_ = helper_->create_publisher<nav_msgs::msg::OccupancyGrid>("/test/map", latched);
+    coarse_publisher_ = helper_->create_publisher<nav_msgs::msg::OccupancyGrid>("/test/map/coarse", latched);
     tf_publisher_ = helper_->create_publisher<tf2_msgs::msg::TFMessage>("/tf", 100);
     plan_subscription_ = helper_->create_subscription<nav_msgs::msg::Path>(
       "/plan", latched, [this](const nav_msgs::msg::Path & path) { plans_received_ += path.poses.empty() ? 0 : 1; });
@@ -113,9 +119,9 @@ protected:
     return result.get();
   }
 
-  void publish_map_and_wait()
+  void publish_map_and_wait(const nav_msgs::msg::OccupancyGrid & fine = map())
   {
-    map_publisher_->publish(map());
+    map_publisher_->publish(fine);
     std::string detail;
     for (int i = 0; i < 100 && detail.rfind("map 200", 0) != 0; ++i) {
       std::this_thread::sleep_for(50ms);
@@ -128,6 +134,7 @@ protected:
   std::shared_ptr<delivery_bot_planner::PlannerNode> planner_;
   std::shared_ptr<rclcpp::Node> helper_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr map_publisher_;
+  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr coarse_publisher_;
   rclcpp::Publisher<tf2_msgs::msg::TFMessage>::SharedPtr tf_publisher_;
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr plan_subscription_;
   rclcpp::Subscription<delivery_bot_interfaces::msg::Heartbeat>::SharedPtr heartbeat_subscription_;
@@ -271,6 +278,65 @@ TEST_F(PlannerNodeTest, KeepsTheRouteAndNamesTheReasonForASearch)
   const auto fourth = plan(goal);
   EXPECT_FALSE(fourth.result->reused);
   EXPECT_EQ(fourth.result->replan_reason, "goal changed");
+}
+
+// delivery_bot_core#73: a goal outside the costmap window is searched on the coarse map with the window laid over it.
+TEST_F(PlannerNodeTest, PlansToAGoalOutsideTheWindowOnTheCoarseMap)
+{
+  // Coarse: 40 x 20 m at 0.2 m with a wall around it and a wall at x = 25 m with a gap at the top.
+  nav_msgs::msg::OccupancyGrid coarse;
+  coarse.header.frame_id = "map";
+  coarse.info.resolution = 0.2F;
+  coarse.info.width = 200;
+  coarse.info.height = 100;
+  coarse.info.origin.orientation.w = 1.0;
+  coarse.data.assign(std::size_t{200} * 100, 0);
+  for (std::size_t y = 0; y < 100; ++y) {
+    for (std::size_t x = 0; x < 200; ++x) {
+      const bool border = x == 0 || y == 0 || x == 199 || y == 99;
+      const bool wall = x == 125 && y < 75;
+      coarse.data[y * 200 + x] = border || wall ? 100 : 0;
+    }
+  }
+  coarse_publisher_->publish(coarse);
+  std::this_thread::sleep_for(300ms);
+  // Fine window: 20 x 20 m at 0.1 m from the origin, free but for the coarse map's outer wall, and an obstacle the
+  // robot sees at (12, 10) that the coarse map doesn't have.
+  nav_msgs::msg::OccupancyGrid fine = map();
+  for (std::size_t i = 0; i < 200; ++i) {
+    fine.data[std::size_t{199} * 200 + i] = 0;  // top and right are open: the coarse map continues there
+    fine.data[i * 200 + 200 - 1] = 0;
+  }
+  for (std::size_t y = 95; y < 105; ++y) {
+    for (std::size_t x = 115; x < 125; ++x) {
+      fine.data[y * 200 + x] = 100;
+    }
+  }
+  publish_map_and_wait(fine);
+
+  PlanPath::Goal goal;
+  goal.start = pose("map", 5.0, 10.0, 0.0);
+  goal.goal = pose("map", 35.0, 5.0, 0.0);  // behind the wall: through the gap at the top
+  const auto result = plan(goal);
+  ASSERT_EQ(result.code, rclcpp_action::ResultCode::SUCCEEDED);
+  const auto & poses = result.result->path.poses;
+  EXPECT_NEAR(poses.back().pose.position.x, 35.0, 0.2);
+  EXPECT_NEAR(poses.back().pose.position.y, 5.0, 0.2);
+  double top = 0.0;
+  for (const auto & p : poses) {
+    top = std::max(top, p.pose.position.y);
+    // Never through the seen obstacle (a footprint check would be exact; its centre cells are enough here).
+    EXPECT_FALSE(
+      p.pose.position.x > 11.6 && p.pose.position.x < 12.4 && p.pose.position.y > 9.6 && p.pose.position.y < 10.4);
+  }
+  EXPECT_GT(top, 15.0);  // the gap is above y = 15 m
+
+  // Without a coarse map a goal outside the window can't be reached (another goal: the route above would be reused).
+  coarse_publisher_->publish(nav_msgs::msg::OccupancyGrid());
+  std::this_thread::sleep_for(300ms);
+  goal.goal = pose("map", 35.0, 6.0, 0.0);
+  const auto without = plan(goal);
+  EXPECT_EQ(without.code, rclcpp_action::ResultCode::ABORTED);
 }
 
 TEST_F(PlannerNodeTest, RejectsGoalsInOtherFrames)

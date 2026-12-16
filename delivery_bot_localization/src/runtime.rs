@@ -28,8 +28,6 @@ const TF_HISTORY_NS: i64 = 5_000_000_000;
 const TF_TOLERANCE_NS: i64 = 100_000_000;
 /// Scans (or ground-truth samples) waiting for odometry at most; older ones are dropped.
 const MAX_QUEUE: usize = 20;
-/// Pose spread when a new map arrives while the filter is already tracking.
-const REMAP_STD: [f64; 3] = [0.1, 0.1, 0.05];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -167,19 +165,20 @@ impl Localizer {
         self.mcl.as_ref().is_some_and(Mcl::is_relocalizing)
     }
 
-    /// A new static map: rebuilds the likelihood field. The filter restarts around its current estimate, or at the
-    /// initial pose.
+    /// A new static map: rebuilds the likelihood field. A running filter keeps its particles (a chunked map's window
+    /// moving with the robot, delivery_bot_core#73, or a reloaded map of the same place); without particles it starts
+    /// at the initial pose.
     pub fn set_map(&mut self, map: &OccupancyMap) -> Result<(), String> {
         let field = LikelihoodField::new(map, &self.params)?;
-        let restart = self
-            .mcl
-            .as_ref()
-            .filter(|mcl| !mcl.particles().is_empty())
-            .map(|mcl| (mcl.estimate().pose, REMAP_STD));
-        let (pose, std) = restart.unwrap_or(self.initial);
-        let mut mcl = Mcl::new(self.params.clone(), field);
-        mcl.init_gaussian(&pose, std);
-        self.mcl = Some(mcl);
+        match self.mcl.as_mut() {
+            Some(mcl) if !mcl.particles().is_empty() => mcl.set_field(field),
+            _ => {
+                let (pose, std) = self.initial;
+                let mut mcl = Mcl::new(self.params.clone(), field);
+                mcl.init_gaussian(&pose, std);
+                self.mcl = Some(mcl);
+            }
+        }
         Ok(())
     }
 
@@ -503,6 +502,33 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert!(matches!(out[0], Output::MapToOdom { stamp, .. } if stamp == S + 40 * MS));
         assert_eq!(loc.updates, 1);
+    }
+
+    #[test]
+    fn a_new_map_keeps_the_particles() {
+        // delivery_bot_core#73: a chunked map's window moving with the robot must not scatter the filter.
+        let mut loc = localizer(Mode::Mcl);
+        loc.set_map(&yard()).unwrap();
+        let particles = |loc: &Localizer| loc.mcl.as_ref().expect("a filter").particles().to_vec();
+        let before = particles(&loc);
+        assert!(!before.is_empty());
+        let mut moved = yard();
+        moved.origin = Pose2::new(
+            moved.origin.x - 20.0 * moved.resolution,
+            moved.origin.y,
+            0.0,
+        );
+        moved.width += 20;
+        moved.data = (0..moved.height)
+            .flat_map(|y| {
+                let row = &yard().data[y * (moved.width - 20)..(y + 1) * (moved.width - 20)];
+                std::iter::repeat_n(0, 20)
+                    .chain(row.iter().copied())
+                    .collect::<Vec<i8>>()
+            })
+            .collect();
+        loc.set_map(&moved).unwrap();
+        assert_eq!(particles(&loc), before);
     }
 
     #[test]

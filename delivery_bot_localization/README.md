@@ -25,7 +25,7 @@ of the two nodes starts.
 
 | Topic | Type | Direction | Notes |
 | --- | --- | --- | --- |
-| `/map` | `nav_msgs/OccupancyGrid` (latched) | in | mcl. A new map rebuilds the likelihood field (about 0.7 s for the 2000 × 2000 city map) and restarts the filter around its estimate. |
+| `/map` | `nav_msgs/OccupancyGrid` (latched) | in | mcl. A new map rebuilds the likelihood field (about 0.7 s for the 2000 × 2000 city map) and keeps the particles. A chunked map's window (3000 × 3000, delivery_bot_core#73) is rebuilt whenever the robot crosses a chunk border: 0.24 s in a release build (`cargo test --release -- --ignored window_field_time`); scans wait meanwhile. The relocalization search only covers the window. |
 | `scan_topic` (`/scan/filtered`) | `sensor_msgs/LaserScan` | in | mcl. Sensor-data QoS. |
 | `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | in | `odom → base_link` from odometry (#7); base_link → the scan's frame from `/tf_static` (description_publisher, #5); without it a scan is skipped and reported. |
 | `/initialpose` | `geometry_msgs/PoseWithCovarianceStamped` (`map`) | in | mcl. Restarts the filter around the pose, with the standard deviations from the covariance (at least 0.05 m / 0.02 rad). |

@@ -11,6 +11,7 @@ find_package(ament_cmake_python REQUIRED)
 find_package(Eigen3 REQUIRED NO_MODULE)
 find_package(delivery_bot_geometry REQUIRED)
 find_package(delivery_bot_collision REQUIRED)
+find_package(delivery_bot_costmap REQUIRED)
 find_package(delivery_bot_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
@@ -27,6 +28,7 @@ endif()
 
 # The search itself, without ROS: tested on its own.
 add_library(planner_core SHARED
+  src/coarse_route.cpp
   src/heuristic.cpp
   src/hybrid_astar.cpp
   src/replan.cpp
@@ -43,6 +45,7 @@ target_link_libraries(planner_core PUBLIC
   Eigen3::Eigen
   delivery_bot_geometry::delivery_bot_geometry
   delivery_bot_collision::delivery_bot_collision
+  delivery_bot_costmap::delivery_bot_costmap
 )
 target_compile_features(planner_core PUBLIC cxx_std_17)
 target_compile_options(planner_core PRIVATE ${DELIVERY_BOT_PLANNER_FLAGS})
@@ -87,9 +90,13 @@ if(BUILD_TESTING)
     test/test_path_metrics.cpp
     test/test_smoothing.cpp
     test/test_benchmark.cpp
+    test/test_coarse_route.cpp
     TIMEOUT 300
   )
   target_link_libraries(test_planner_core planner_core)
+  # The chunked Augsburg map of delivery_bot_map_server (delivery_bot_core#73); its test skips if the file is absent.
+  target_compile_definitions(test_planner_core PRIVATE
+    AUGSBURG_COARSE_PGM="${CMAKE_CURRENT_SOURCE_DIR}/../delivery_bot_map_server/maps/augsburg/coarse.pgm")
   target_compile_options(test_planner_core PRIVATE ${DELIVERY_BOT_PLANNER_FLAGS})
 
   ament_add_gtest(test_planner_node test/test_planner_node.cpp TIMEOUT 120)
