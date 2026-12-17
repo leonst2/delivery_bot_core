@@ -284,7 +284,8 @@ TEST_F(PlannerNodeTest, KeepsTheRouteAndNamesTheReasonForASearch)
   EXPECT_EQ(fourth.result->replan_reason, "goal changed");
 }
 
-// delivery_bot_core#73: a goal outside the costmap window is searched on the coarse map with the window laid over it.
+// delivery_bot_core#73: a goal outside the costmap window is routed on the coarse map with the window laid over it
+// (delivery_bot_core#65: a 2D route there, Hybrid A* only in the window).
 TEST_F(PlannerNodeTest, PlansToAGoalOutsideTheWindowOnTheCoarseMap)
 {
   // Coarse: 40 x 20 m at 0.2 m with a wall around it and a wall at x = 25 m with a gap at the top.
@@ -334,6 +335,27 @@ TEST_F(PlannerNodeTest, PlansToAGoalOutsideTheWindowOnTheCoarseMap)
       p.pose.position.x > 11.6 && p.pose.position.x < 12.4 && p.pose.position.y > 9.6 && p.pose.position.y < 10.4);
   }
   EXPECT_GT(top, 15.0);  // the gap is above y = 15 m
+  // The route guide (delivery_bot_core#65): the kinematic part ends at a subgoal in the window, the rest of the route
+  // follows at the same spacing, and the length covers both.
+  double length = 0.0;
+  for (std::size_t i = 1; i < poses.size(); ++i) {
+    const double ds = std::hypot(
+      poses[i].pose.position.x - poses[i - 1].pose.position.x, poses[i].pose.position.y - poses[i - 1].pose.position.y);
+    EXPECT_LE(ds, 0.05 + 1e-6) << i;
+    length += ds;
+  }
+  EXPECT_NEAR(result.result->length, length, 0.05);
+  EXPECT_GT(length, 30.0);
+
+  // 1 m on along the route: the kinematic part ahead (at most the 20 m window) is shorter than min_kinematic_ahead,
+  // so the route isn't kept but searched again.
+  const auto & on_route = poses[20].pose;
+  goal.start = pose(
+    "map", on_route.position.x, on_route.position.y, 2.0 * std::atan2(on_route.orientation.z, on_route.orientation.w));
+  const auto again = plan(goal);
+  ASSERT_EQ(again.code, rclcpp_action::ResultCode::SUCCEEDED);
+  EXPECT_FALSE(again.result->reused);
+  EXPECT_EQ(again.result->replan_reason.rfind("route guide ahead", 0), 0U) << again.result->replan_reason;
 
   // Without a coarse map a goal outside the window can't be reached (another goal: the route above would be reused).
   coarse_publisher_->publish(nav_msgs::msg::OccupancyGrid());

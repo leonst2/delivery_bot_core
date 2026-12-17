@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <delivery_bot_interfaces/action/plan_path.hpp>
 #include <delivery_bot_interfaces/msg/heartbeat.hpp>
@@ -29,6 +30,7 @@
 #include "delivery_bot_planner/planar_tf.hpp"
 #include "delivery_bot_planner/planner_params.hpp"
 #include "delivery_bot_planner/replan.hpp"
+#include "delivery_bot_planner/route_guide.hpp"
 #include "delivery_bot_planner/smoothing.hpp"
 
 namespace delivery_bot_planner
@@ -59,23 +61,27 @@ private:
     std::shared_ptr<const delivery_bot_collision::Grid> coarse;  // coarse map costs, or null
     std::optional<delivery_bot_geometry::Pose2> start;
     std::optional<delivery_bot_geometry::Path> previous_path;
+    std::vector<delivery_bot_geometry::Pose2> previous_route;  // the route guide after previous_path, if any
     delivery_bot_geometry::Pose2 previous_goal;
   };
 
   [[nodiscard]] Snapshot snapshot(const PlanPath::Goal & goal);
   [[nodiscard]] std::uint8_t check_request(const Snapshot & snap, const PlanPath::Goal & goal) const;
   /// The reused previous path (`replan_reason` empty) or a fresh search (`replan_reason` says why). `used` is the
-  /// planner whose map the result was found on: the fine window's, or the coarse map's.
+  /// planner whose map the result was found on: the fine window's, or the coarse map's. `route` is the route guide
+  /// after the (kinematic) result to a goal outside the window, empty if the result reaches the goal.
   [[nodiscard]] PlanResult search(
     const Snapshot & snap, const delivery_bot_geometry::Pose2 & target, const std::shared_ptr<GoalHandle> & goal_handle,
     std::chrono::steady_clock::time_point started, std::string & replan_reason,
-    std::shared_ptr<const HybridAStar> & used) const;
+    std::shared_ptr<const HybridAStar> & used, std::vector<delivery_bot_geometry::Pose2> & route) const;
   void execute(const std::shared_ptr<GoalHandle> & goal_handle);
   /// Smooths and validates a found path, fills the result from it and logs its metrics; returns the final path.
   /// Smooths a searched path (a reused one is smooth already) and fills the result's metrics.
   delivery_bot_geometry::Path post_process(
     const HybridAStar & planner, const PlanResult & planned, bool reused, PlanPath::Result & result) const;
-  [[nodiscard]] nav_msgs::msg::Path to_message(const delivery_bot_geometry::Path & path) const;
+  /// The resampled path, followed by the route guide (if any) interpolated at the same spacing.
+  [[nodiscard]] nav_msgs::msg::Path to_message(
+    const delivery_bot_geometry::Path & path, const std::vector<delivery_bot_geometry::Pose2> & route) const;
   /// viz: the search tree of a search (not of a reused path) on /viz/planner/search_tree (delivery_bot_core#6).
   void publish_tree(
     const PlanResult & planned, const delivery_bot_geometry::Pose2 & start,
@@ -93,6 +99,7 @@ private:
   delivery_bot_collision::FootprintParams footprint_params_;
   delivery_bot_collision::CheckerParams checker_params_;
   delivery_bot_costmap::CostmapParams coarse_params_;
+  RouteGuideParams route_params_;
 
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_subscription_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr coarse_subscription_;        // null without a topic
@@ -120,6 +127,8 @@ private:
   // The route to the current goal (delivery_bot_core#67): kept across map updates; reuse_previous checks it against
   // each new map.
   std::optional<delivery_bot_geometry::Path> last_path_;
+  // The route guide after last_path_ (goal outside the window): last_path_ is kinematic only up to its end.
+  std::vector<delivery_bot_geometry::Pose2> last_route_;
   ReuseParams reuse_params_;
   delivery_bot_geometry::Pose2 last_goal_;
 

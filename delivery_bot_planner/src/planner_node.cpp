@@ -1,9 +1,11 @@
 #include "delivery_bot_planner/planner_node.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <exception>
 #include <functional>
 #include <initializer_list>
@@ -16,6 +18,7 @@
 #include <vector>
 
 #include "delivery_bot_collision/grid.hpp"
+#include "delivery_bot_geometry/angle.hpp"
 #include "delivery_bot_planner/coarse_route.hpp"
 #include "delivery_bot_planner/path_metrics.hpp"
 #include "delivery_bot_planner/replan.hpp"
@@ -104,6 +107,20 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
     coarse_params_.zones_allowed.push_back(static_cast<int>(std::clamp<std::int64_t>(code, -1, 101)));  // validated
   }
   coarse_params_.validate();
+  // Goals outside the window: a 2D route on the coarse map, Hybrid A* only in the window (delivery_bot_core#65).
+  route_params_.enabled = declare_parameter("route_guide.enabled", route_params_.enabled);
+  route_params_.window_margin = declare_parameter("route_guide.window_margin", route_params_.window_margin);
+  route_params_.min_kinematic_ahead =
+    declare_parameter("route_guide.min_kinematic_ahead", route_params_.min_kinematic_ahead);
+  route_params_.min_subgoal_distance = reuse_params_.check_window;
+  // A kept route's check window and its join (up to join_ahead.back()) must lie on the kinematic part.
+  const double kinematic_floor = reuse_params_.check_window + reuse_params_.join_ahead.back();
+  if (route_params_.min_kinematic_ahead < kinematic_floor) {
+    RCLCPP_WARN(
+      get_logger(), "route_guide.min_kinematic_ahead %.1f m raised to %.1f m (reuse.check_window + the join)",
+      route_params_.min_kinematic_ahead, kinematic_floor);
+    route_params_.min_kinematic_ahead = kinematic_floor;
+  }
 
   const auto latched = rclcpp::QoS(1).transient_local().reliable();
   map_subscription_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
@@ -277,22 +294,61 @@ void PlannerNode::publish_heartbeat()
   heartbeat_publisher_->publish(message);
 }
 
-nav_msgs::msg::Path PlannerNode::to_message(const dbg::Path & path) const
+nav_msgs::msg::Path PlannerNode::to_message(const dbg::Path & path, const std::vector<dbg::Pose2> & route) const
 {
   nav_msgs::msg::Path message;
   message.header.frame_id = map_frame_;
   message.header.stamp = now();
-  for (const dbg::PathSample & sample : resample(path, path_resolution_)) {
+  const auto add = [&message](const dbg::Pose2 & p) {
     geometry_msgs::msg::PoseStamped pose;
     pose.header = message.header;
-    pose.pose.position.x = sample.pose.x;
-    pose.pose.position.y = sample.pose.y;
-    pose.pose.orientation.z = std::sin(sample.pose.yaw / 2.0);
-    pose.pose.orientation.w = std::cos(sample.pose.yaw / 2.0);
+    pose.pose.position.x = p.x;
+    pose.pose.position.y = p.y;
+    pose.pose.orientation.z = std::sin(p.yaw / 2.0);
+    pose.pose.orientation.w = std::cos(p.yaw / 2.0);
     message.poses.push_back(pose);
+  };
+  for (const dbg::PathSample & sample : resample(path, path_resolution_)) {
+    add(sample.pose);
+  }
+  if (route.empty()) {
+    return message;
+  }
+  // The route guide is driven forward: after a path that ends reversing, the repeated pose marks the cusp.
+  dbg::Pose2 from = path.end();
+  if (!path.empty() && path.direction_at(path.length()) < 0) {
+    add(from);
+  }
+  for (const dbg::Pose2 & to : route) {
+    const double d = std::hypot(to.x - from.x, to.y - from.y);
+    const auto n = static_cast<int>(std::max(1.0, std::ceil(d / path_resolution_ - 1e-9)));
+    for (int k = 1; k <= n; ++k) {
+      const double t = static_cast<double>(k) / n;
+      add(
+        {from.x + t * (to.x - from.x), from.y + t * (to.y - from.y),
+         dbg::normalize_angle(from.yaw + t * dbg::angle_diff(to.yaw, from.yaw))});
+    }
+    from = to;
   }
   return message;
 }
+
+namespace
+{
+
+/// Length of the route guide after a path that ends at `from`.
+double route_length(const dbg::Pose2 & from, const std::vector<dbg::Pose2> & route)
+{
+  double length = 0.0;
+  dbg::Pose2 previous = from;
+  for (const dbg::Pose2 & p : route) {
+    length += std::hypot(p.x - previous.x, p.y - previous.y);
+    previous = p;
+  }
+  return length;
+}
+
+}  // namespace
 
 void PlannerNode::publish_tree(const PlanResult & planned, const dbg::Pose2 & start, const dbg::Pose2 & goal) const
 {
@@ -376,6 +432,7 @@ PlannerNode::Snapshot PlannerNode::snapshot(const PlanPath::Goal & goal)
   snap.planner = planner_;
   snap.coarse = coarse_costs_;
   snap.previous_path = last_path_;
+  snap.previous_route = last_route_;
   snap.previous_goal = last_goal_;
   if (goal.start.header.frame_id.empty()) {
     snap.start = tf_.lookup(map_frame_, base_frame_);
@@ -406,17 +463,25 @@ std::uint8_t PlannerNode::check_request(const Snapshot & snap, const PlanPath::G
 
 PlanResult PlannerNode::search(
   const Snapshot & snap, const dbg::Pose2 & target, const std::shared_ptr<GoalHandle> & goal_handle,
-  std::chrono::steady_clock::time_point started, std::string & replan_reason,
-  std::shared_ptr<const HybridAStar> & used) const
+  std::chrono::steady_clock::time_point started, std::string & replan_reason, std::shared_ptr<const HybridAStar> & used,
+  std::vector<dbg::Pose2> & route) const
 {
   used = snap.planner;
+  route.clear();
   const dbg::Pose2 start = snap.start.value_or(dbg::Pose2{});
   // Fast path: the route to the same goal still fits close ahead (delivery_bot_core#67).
   ReuseResult reuse =
     snap.previous_path
       ? reuse_previous(*snap.planner, *snap.previous_path, snap.previous_goal, start, target, reuse_params_)
       : ReuseResult{std::nullopt, "first plan"};
+  if (reuse.path && !snap.previous_route.empty() && reuse.path->length() < route_params_.min_kinematic_ahead) {
+    // Only the path up to the subgoal is kinematic: search again before the robot gets near the route guide.
+    std::array<char, 64> text{};
+    std::snprintf(text.data(), text.size(), "route guide ahead (%.1f m kinematic)", reuse.path->length());
+    reuse = {std::nullopt, text.data()};
+  }
   if (reuse.path) {
+    route = snap.previous_route;
     replan_reason.clear();
     PlanResult result;
     result.error = PlanError::kNone;
@@ -440,24 +505,48 @@ PlanResult PlannerNode::search(
   // A goal in the fine window is searched there; one outside it (or a route that has to leave the window) on the
   // coarse map with the fine window laid over it (delivery_bot_core#73).
   const dbc::Grid & fine = snap.planner->checker().grid();
+  std::optional<PlanResult> in_window;
   if (!snap.coarse || fine.contains_world(target.x, target.y)) {
-    PlanResult result = snap.planner->plan(start, target, limits);
-    if (!snap.coarse || result.error != PlanError::kNoPath) {
-      return result;
+    in_window = snap.planner->plan(start, target, limits);
+    if (!snap.coarse || in_window->error != PlanError::kNoPath) {
+      return std::move(*in_window);
     }
   }
   if (!nests(*snap.coarse, fine)) {
     RCLCPP_WARN(
       get_logger(), "PlanPath: the costmap window doesn't nest in the coarse map; searching the coarse map alone");
   }
+  const auto t0 = std::chrono::steady_clock::now();
   auto checker = std::make_shared<const dbc::CollisionChecker>(
     overlay(*snap.coarse, fine), footprint_params_.make(), checker_params_);
-  auto coarse = std::make_shared<HybridAStar>(checker, planner_params_);
-  used = coarse;
-  RCLCPP_INFO(
-    get_logger(), "PlanPath: searching the coarse map (the goal is outside the %d x %d window)", fine.width(),
-    fine.height());
-  return coarse->plan(start, target, limits);
+  if (!route_params_.enabled) {
+    auto coarse = std::make_shared<HybridAStar>(checker, planner_params_);
+    used = coarse;
+    RCLCPP_INFO(
+      get_logger(), "PlanPath: searching the coarse map (the goal is outside the %d x %d window)", fine.width(),
+      fine.height());
+    return coarse->plan(start, target, limits);
+  }
+  // The coarse map gives only a 2D route; Hybrid A* runs in the window, to a subgoal on that route.
+  const double overlay_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  GuidedPlan guided = plan_guided(*snap.planner, *checker, start, target, route_params_, limits);
+  if (guided.route_in_window && in_window) {
+    return std::move(*in_window);  // the route never leaves the window, where the search found no path
+  }
+  if (guided.kinematic.error == PlanError::kNone) {
+    RCLCPP_INFO(
+      get_logger(),
+      "PlanPath: route guide on the coarse map (overlay %.0f ms): subgoal (%.2f, %.2f, %.0f deg) in the %d x %d "
+      "window after %zu fine search(es), %.1f m route guide to the goal",
+      overlay_ms, guided.subgoal.x, guided.subgoal.y, guided.subgoal.yaw * 180.0 / dbg::kPi, fine.width(),
+      fine.height(), guided.attempts, route_length(guided.kinematic.path.end(), guided.route));
+  } else {
+    RCLCPP_INFO(
+      get_logger(), "PlanPath: route guide on the coarse map: no path (%zu fine search(es), error %d)", guided.attempts,
+      static_cast<int>(guided.kinematic.error));
+  }
+  route = std::move(guided.route);
+  return std::move(guided.kinematic);
 }
 
 void PlannerNode::execute(const std::shared_ptr<GoalHandle> & goal_handle)
@@ -485,7 +574,8 @@ void PlannerNode::execute(const std::shared_ptr<GoalHandle> & goal_handle)
   const dbg::Pose2 target = to_pose(goal->goal.pose);
   std::string replan_reason;
   std::shared_ptr<const HybridAStar> used;
-  const PlanResult planned = search(snap, target, goal_handle, started, replan_reason, used);
+  std::vector<dbg::Pose2> route;
+  const PlanResult planned = search(snap, target, goal_handle, started, replan_reason, used, route);
   const bool reused = replan_reason.empty();
   result->reused = reused;
   result->replan_reason = replan_reason;
@@ -503,11 +593,17 @@ void PlannerNode::execute(const std::shared_ptr<GoalHandle> & goal_handle)
     return;
   }
   dbg::Path path = post_process(*used, planned, reused, *result);
+  if (!route.empty()) {
+    // The whole route on /plan; the metrics but the length describe the kinematic part.
+    result->path = to_message(path, route);
+    result->length += static_cast<float>(route_length(path.end(), route));
+  }
   plan_publisher_->publish(result->path);
   {
     // Kept even if the map changed meanwhile: the next request checks it against the newest map.
     const std::lock_guard<std::mutex> lock(state_mutex_);
     last_path_ = std::move(path);
+    last_route_ = std::move(route);
     last_goal_ = target;
   }
   finish(PlanPath::Result::ERROR_NONE);
@@ -540,7 +636,7 @@ dbg::Path PlannerNode::post_process(
       planner.params().min_run_length);
   }
   const double cost = planner.path_cost(path);
-  result.path = to_message(path);
+  result.path = to_message(path, {});
   result.cost = static_cast<float>(cost);
   result.length = static_cast<float>(metrics.length);
   result.max_curvature = static_cast<float>(metrics.max_curvature);
