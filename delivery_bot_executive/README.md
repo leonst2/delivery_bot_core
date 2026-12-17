@@ -6,10 +6,10 @@ halts when no step is ready (#68). The mission manager (#22, multi-stop routes) 
 
 | | |
 | --- | --- |
-| Card | [delivery_bot_core#21](https://github.com/leonst2/delivery_bot_core/issues/21), [delivery_bot_core#22](https://github.com/leonst2/delivery_bot_core/issues/22) (mission manager, not started) |
+| Card | [delivery_bot_core#21](https://github.com/leonst2/delivery_bot_core/issues/21), [delivery_bot_core#66](https://github.com/leonst2/delivery_bot_core/issues/66) (zone checks), [delivery_bot_core#22](https://github.com/leonst2/delivery_bot_core/issues/22) (mission manager, not started) |
 | Language | Python (rclpy) |
 | Executable | `executive` |
-| Modules | `loop` (the state machine, no ROS), `yield_check` (geometry, no ROS), `planar_tf` (latest-transform tree), `executive` (the node) |
+| Modules | `loop` (the state machine, no ROS), `yield_check` and `zones` (geometry, no ROS), `planar_tf` (latest-transform tree), `executive` (the node) |
 
 ## Interface
 
@@ -26,6 +26,7 @@ halts when no step is ready (#68). The mission manager (#22, multi-stop routes) 
 | `/odom` | `nav_msgs/Odometry` (in) | `twist.linear.x` for the halt check, by the message stamps. |
 | `/tf`, `/tf_static` | `tf2_msgs/TFMessage` (in) | `map → … → base_link` for the goal check. |
 | `/scan/filtered`, `/stereo/points`, `/tracked_obstacles` | `LaserScan`, `PointCloud2`, `TrackedObstacleArray` (in) | PERCEIVE waits for one of each that is newer than the halt (`perceive_topics`). |
+| `/map/zones`, `/map/zones/coarse` | `nav_msgs/OccupancyGrid` (in, transient-local) | The zone layer (delivery_bot_core#65): zone codes in the map server's window and over the whole area, for the zone checks (see below). Width 0: no zones. Not subscribed with `zones.enabled: false`; an empty `zones_topic` / `coarse_zones_topic` leaves one out. |
 | `/heartbeat` | `delivery_bot_interfaces/Heartbeat` (out) | OK with the state; WARN while an input has been missing for > `input_warn_after` or a server isn't there. |
 
 ## The loop
@@ -35,10 +36,10 @@ halts when no step is ready (#68). The mission manager (#22, multi-stop routes) 
 | HALT | `/odom` has been below `halt_speed` for `halt_duration` and the pose is known | DONE if within the goal tolerance, else PERCEIVE |
 | PERCEIVE | every topic in `perceive_topics` has a message stamped after the robot stopped and newer than the one used last time | UPDATE_MAP (or PLAN without `update_costmap`) |
 | UPDATE_MAP | `/costmap/update` responded | PLAN; on failure HALT, FAILED (`ERROR_INTERNAL`) after `max_replan_failures` in a row |
-| PLAN | `PlanPath` finished | yield check; on failure HALT and perceive again, FAILED (`ERROR_NO_PATH`) after `max_replan_failures` in a row |
+| PLAN | `PlanPath` finished | zone check, then yield check; on failure HALT and perceive again, FAILED (`ERROR_NO_PATH`) after `max_replan_failures` in a row; a step rejected by the zone check: HALT, FAILED (`ERROR_NO_PATH`) after `max_replan_failures` in a row |
 | YIELD | a tracked obstacle would cross the next step | PERCEIVE (the robot stays halted); FAILED (`ERROR_BLOCKED`) after yielding for `yield_timeout` |
 | MOVE_ONE_STEP | `ExecuteStep` finished | HALT; a failed step (or one without progress, see below) counts, FAILED (`ERROR_BLOCKED`) after `max_step_failures` in a row |
-| DONE, FAILED | a new goal | HALT |
+| DONE, FAILED | a new goal | HALT (FAILED at once for a goal in a forbidden zone with no allowed zone nearby) |
 
 - **Continuous driving (#68).** With `continuous`, the loop prepares the next step while MOVE_ONE_STEP drives, with
   the same checks: every perceived topic with a message stamped after the step started (or was joined), a costmap
@@ -72,6 +73,37 @@ halts when no step is ready (#68). The mission manager (#22, multi-stop routes) 
   has stopped the robot. The running plan or step is cancelled and the goal ends FAILED (`ERROR_BLOCKED`, message
   `safety stop: <reason>`), so the mission ends rather than retrying into the obstacle. The next goal releases the
   latch through `/safety/release` and starts at HALT. A new goal that is already pending wins over the stop.
+- **Zones (delivery_bot_core#66).** The costmap and the planner make the zones outside `zones.allowed` lethal (#65),
+  so planned paths keep to sidewalks and crosswalks. The executive checks the result against the zone layer itself
+  (`zones.py`), with the same `zones.allowed`; code 0 (no data) is never forbidden:
+  - **Step check.** Before a step is sent (and before a step is joined), the robot's footprint is swept along the
+    step on `/map/zones`. The step controller follows the planned arcs closely (cross-track RMS < 0.05 m, its Rust
+    model isn't reachable from Python), so the predicted arc is the step's own poses with a margin for the tracking
+    error: the unpadded footprint grown by `zones.step_margin`, sampled so that no footprint point moves more than
+    5 cm between samples and grown by another 2.5 cm, so the swept area is covered (as `delivery_bot_collision`'s
+    swept check). Cells the footprint already touches at the step's start are exempt, so a robot that stands on a
+    forbidden cell can leave it. If the footprint touches any other forbidden cell, the step isn't driven: the state
+    goes back to HALT (`step leaves the allowed zones (n/N): zone 2 at (x, y), s m into the step`), the next plan
+    counts as a replan with reason `step leaves the allowed zones` (also when the planner keeps its route), and the
+    goal fails with `ERROR_NO_PATH` after `max_replan_failures` rejected steps in a row. A step that passes resets
+    the count. A joined step that fails the check isn't joined (not counted): the running step stops at its end and
+    the check runs again after the halt. The check lives here rather than in the step controller because the
+    executive owns the replan and failure counting and already has the step's poses; the step controller has no map.
+    With the planner's padding (0.05 m) and its swept check (another 2.5 cm), paths it plans on an up-to-date costmap
+    pass; the check catches what reaches the robot past the costmap: a costmap still waiting for matching zones, a
+    kept route checked on an older costmap, a step leaving a pose next to a zone edge, a joined step.
+  - **Goal snapping.** A goal (`/navigate_to_goal` or `/goal_pose`) whose footprint at the goal's heading (the
+    planner's padded footprint, or the step check's if that is larger) touches a forbidden cell, on a street or in the
+    water or just at the edge of a sidewalk, is moved to the nearest cell centre whose code is allowed and where that
+    footprint fits, within `zones.goal_snap_radius`. The heading stays. The search uses `/map/zones` if the window
+    contains the goal, else `/map/zones/coarse`. Nearest is by cell offset from the goal's cell (exact integers),
+    ties by row offset, then column offset, both ascending. The move is logged and shown in the next state's detail
+    (`goal moved from (x, y) (zone 2) to (x, y), d m (fine zones)`), and `/grid_step/state` carries the moved goal.
+    Without an allowed cell in reach the goal fails at once with `ERROR_NO_PATH` (`goal (x, y) in zone 9: no
+    allowed cell where the robot fits within 5.0 m`). A goal in a no-data cell, or outside both grids, is kept: the
+    planner decides. The coarse zones were downsampled with "allowed wins", so a goal checked on them is checked again, from the
+    requested pose, before the first plan after the window contains it.
+  - Without a zone layer (a single map, `layers: []`, or `zones.enabled: false`) nothing changes.
 - **Determinism.** The state machine takes all times from stamps and the node clock, and checks tracks in id order.
   The same events give the same transitions and steps (`test_loop.py::test_deterministic`). A replay test against a
   recording waits for the record/replay harness (#27).
@@ -96,6 +128,11 @@ halts when no step is ready (#68). The mission manager (#22, multi-stop routes) 
 | `footprint.{x_min,x_max,y_min,y_max,padding}` | −0.085, 0.575, −0.27, 0.27, 0.05 m | as the planner |
 | `continuous` | true | join the next step while one drives (#68); false halts after every step |
 | `continuation_offset` | 0.3 m | max distance between the fresh plan and the running step's end for a join |
+| `zones.enabled` | true | the zone checks; false: `/map/zones*` aren't subscribed |
+| `zones.allowed` | `[3, 4, 6, 10]` | zone codes the robot may drive on; `common.yaml` keeps it equal to the costmap's and the planner's (`test_params.py`) |
+| `zones.goal_snap_radius` | 5.0 m | how far a goal in a forbidden zone may move |
+| `zones.step_margin` | 0.025 m | tracking error allowance around the unpadded footprint in the step check (plus 2.5 cm for the sampling) |
+| `zones_topic`, `coarse_zones_topic` | `/map/zones`, `/map/zones/coarse` | empty: not subscribed |
 | `map_frame`, `base_frame` | `map`, `base_link` | |
 | `input_warn_after`, `tick_rate` | 2.0 s, 20 Hz | |
 
@@ -123,12 +160,24 @@ ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped "{header: {frame_
   - pre-emption and cancel in every phase
   - the safety stop
   - a clock reset, and determinism
+  - the zone checks: a rejected step replans and fails after the limit, the count resets, a joined step isn't
+    joined, goals moved, rejected, kept in no-data, checked again on the window, determinism
 - `test_yield_check.py`, `test_planar_tf.py`: the geometry and the transform tree.
+- `test_zones.py`: the footprint's cells (strict overlap, rotated), the sampling, the step check (an arc cutting onto
+  the street, margins, the start exemption, no data, crosswalk and water, the first cell), and snapping (kept,
+  moved to where the footprint fits, ties, rejected, no data, coarse outside the window).
 - `test_executive_node.py`: the node in-process against fake `PlanPath`/`ExecuteStep` servers, `/costmap/update`,
   TF, odometry and sensors. Covers a full run, `/goal_pose`, pre-emption and cancel (the step is cancelled before the
-  next HALT), a safety latch (`ERROR_BLOCKED`), one `/safety/release` per goal, and rejected goals.
+  next HALT), a safety latch (`ERROR_BLOCKED`), one `/safety/release` per goal, rejected goals, and the zone layer
+  (a goal moved off the street and driven to, one in the water rejected, `zones.enabled: false`).
 
 ## Limitations
+
+- The step check predicts the driven arc as the planned step plus a margin; it doesn't simulate the step
+  controller. A robot that strays further than `zones.step_margin` + 2.5 cm (the controller aborts at 0.3 m
+  cross-track) can still touch a forbidden zone.
+- Goal snapping ignores reachability: the nearest allowed cell may be behind a wall. The planner then fails the goal
+  as for any unreachable goal.
 
 - The goal check is position only. The planner already ends the path at the goal's heading.
 - The yield check uses each track's current velocity over the whole step (no turning prediction). It's

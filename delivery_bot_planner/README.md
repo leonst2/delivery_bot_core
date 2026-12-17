@@ -104,6 +104,8 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   in the costmap. The coarse costs are recomputed when the coarse map or its zones arrive, once both have the same
   geometry (until then the previous costs stay). The sim downsampled the coarse zones with "allowed wins", so narrow
   crosswalks stay open at 0.25 m. If the allowed zones don't connect start and goal, the result is `ERROR_NO_PATH`.
+  The executive also moves goals out of forbidden zones before it plans, and checks every step against the zone
+  layer before the robot drives it (delivery_bot_core#66, see its README).
 
 ## Post-processing
 

@@ -115,6 +115,9 @@ Options: `--shape straight|left|right`, `--radius`, `--steps`, `--step-size`, `-
 
 ## Limitations
 
+- The controller doesn't know the zone layer. The executive checks each step's footprint against `/map/zones` before
+  it sends the goal, with a margin for the tracking error (delivery_bot_core#66).
+
 - The 0.05 m step-length tolerance relies on the robot stopping within a few centimetres of a zero command. With a
   slower drive response, raise `stop_lead`.
 - `ERROR_SAFETY_STOP` needs `/safety/state` from #20.
