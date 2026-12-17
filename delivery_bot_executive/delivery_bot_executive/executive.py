@@ -5,11 +5,12 @@ and action goals. Every callback runs in the node's default (mutually exclusive)
 loop one at a time.
 """
 
+import array
 import math
 
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped
-from nav_msgs.msg import Odometry, Path
+from nav_msgs.msg import OccupancyGrid, Odometry, Path
 import rclpy
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
 from rclpy.clock import Clock, ClockType
@@ -31,6 +32,7 @@ from delivery_bot_planner.steps import Pose2
 from . import loop as gs
 from .planar_tf import PlanarTf, yaw_from_quaternion
 from .yield_check import Footprint, Track
+from .zones import ZoneGrid, ZoneLayer
 
 SENSOR_TYPES = {'/scan/filtered': LaserScan, '/stereo/points': PointCloud2, '/perception/side_points': PointCloud2}
 DEFAULT_PERCEIVE_TOPICS = ['/scan/filtered', '/stereo/points', gs.TRACKS_TOPIC]
@@ -45,6 +47,18 @@ def seconds(stamp) -> float:
 def to_pose2(pose) -> Pose2:
     q = pose.orientation
     return Pose2(pose.position.x, pose.position.y, yaw_from_quaternion(q.x, q.y, q.z, q.w))
+
+
+def to_zone_grid(msg: OccupancyGrid) -> ZoneGrid | None:
+    """A zone layer message as a ZoneGrid; None for an empty one (width 0: the map has no zone layer)."""
+    info = msg.info
+    if info.width == 0 or info.height == 0:
+        return None
+    q = info.origin.orientation
+    if abs(yaw_from_quaternion(q.x, q.y, q.z, q.w)) > 1e-6:
+        raise ValueError('origin yaw must be 0')
+    return ZoneGrid(info.origin.position.x, info.origin.position.y, info.resolution, info.width, info.height,
+                    array.array('b', msg.data).tobytes())
 
 
 def to_pose_stamped(pose: Pose2, frame: str, stamp) -> PoseStamped:
@@ -143,6 +157,14 @@ class Executive(Node):
         self.create_subscription(TrackedObstacleArray, gs.TRACKS_TOPIC, self._on_tracks, 10)
         self.create_subscription(PoseStamped, '/goal_pose', self._on_goal_pose, 10)
         self.create_subscription(String, '/safety/state', self._on_safety_state, LATCHED)
+        self._zone_grids = {'fine': None, 'coarse': None}
+        if self.loop.config.zones_enabled:
+            for which, name, default in (('fine', 'zones_topic', '/map/zones'),
+                                         ('coarse', 'coarse_zones_topic', '/map/zones/coarse')):
+                topic = self.declare_parameter(name, default).value
+                if topic:
+                    self.create_subscription(OccupancyGrid, topic, lambda m, w=which, t=topic: self._on_zones(w, t, m),
+                                             LATCHED)
         for topic in self.loop.config.perceive_topics:
             if topic == gs.TRACKS_TOPIC:
                 continue
@@ -197,6 +219,10 @@ class Executive(Node):
                                 p('footprint.padding', f.padding)),
             continuous=p('continuous', d.continuous),
             continuation_offset=p('continuation_offset', d.continuation_offset),
+            zones_enabled=p('zones.enabled', d.zones_enabled),
+            zones_allowed=tuple(p('zones.allowed', list(d.zones_allowed))),
+            goal_snap_radius=p('zones.goal_snap_radius', d.goal_snap_radius),
+            zone_step_margin=p('zones.step_margin', d.zone_step_margin),
         )
 
     # ---- time --------------------------------------------------------------------------------------------------
@@ -230,6 +256,17 @@ class Executive(Node):
         tracks = [Track(o.id, o.position.x, o.position.y, o.velocity.x, o.velocity.y, o.radius)
                   for o in msg.obstacles]
         self._run(self.loop.obstacles(seconds(msg.header.stamp), tracks))
+
+    def _on_zones(self, which: str, topic: str, msg: OccupancyGrid):
+        try:
+            grid = to_zone_grid(msg)
+        except ValueError as e:
+            self.get_logger().warn(f'{topic} ignored: {e}')
+            grid = None
+        self._zone_grids[which] = grid
+        size = 'empty' if grid is None else f'{grid.width} x {grid.height} at {grid.resolution:.2f} m'
+        self.get_logger().info(f'zones from {topic}: {size}')
+        self._run(self.loop.zones(ZoneLayer(self._zone_grids['fine'], self._zone_grids['coarse'])))
 
     def _on_goal_pose(self, msg: PoseStamped):
         if not self._goal_frame_ok(msg):
