@@ -14,13 +14,14 @@ finish a goal). All times are stamps or node-clock times passed in, nothing is r
 order, so the same events always give the same effects.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 import math
 
 from delivery_bot_planner.steps import continuation_poses, Pose2, segment_poses, StepPoses
 
 from .yield_check import first_conflict, Footprint, StationaryTracker, step_duration, Track
+from .zones import Box, SAMPLE_STEP, snap_goal, step_conflict, StepConflict, ZoneLayer
 
 TRACKS_TOPIC = '/tracked_obstacles'
 DEFAULT_STEP_SPEED = 0.5  # m/s, the step controller's default_speed (used when max_speed is 0)
@@ -72,6 +73,10 @@ class Config:
     footprint: Footprint = field(default_factory=Footprint)
     continuous: bool = True  # prepare the next step while one drives and join it, instead of halting after each
     continuation_offset: float = 0.3  # m, max distance between a fresh plan and the running step's end to join them
+    zones_enabled: bool = True  # check steps and goals against the zone layer (delivery_bot_core#66)
+    zones_allowed: tuple[int, ...] = (3, 4, 6, 10)  # zone codes the robot may drive on, as the costmap and planner
+    goal_snap_radius: float = 5.0  # m, a goal in a forbidden zone moves to the nearest allowed cell within this
+    zone_step_margin: float = 0.025  # m around the robot's (unpadded) footprint for the step's tracking error
 
     def __post_init__(self):
         if not self.step_size > 0.0:
@@ -82,6 +87,8 @@ class Config:
             raise ValueError('max_replan_failures and max_step_failures must be >= 1')
         if self.max_speed < 0.0 or not self.accel > 0.0 or not self.decel > 0.0:
             raise ValueError('max_speed must be >= 0, accel and decel > 0')
+        if self.goal_snap_radius < 0.0 or self.zone_step_margin < 0.0:
+            raise ValueError('goal_snap_radius and zone_step_margin must be >= 0')
 
 
 @dataclass(frozen=True)
@@ -174,6 +181,13 @@ class GridStepLoop:
         self._outstanding = None  # 'costmap', 'plan' or 'step' while a request runs
         self._stale_costmaps = 0  # costmap updates of a dropped lookahead whose results are still to come
         self._pending = None  # ('goal', Goal) or ('cancel',) while waiting for the outstanding request
+        self._zones = ZoneLayer()
+        self._allowed = frozenset(config.zones_allowed)
+        f = config.footprint
+        robot = Box(f.x_min, f.x_max, f.y_min, f.y_max)
+        self._step_box = robot.grown(config.zone_step_margin)  # step_conflict adds half its sample spacing
+        # A snapped goal must pass the planner's goal check (padded footprint) and the last step's zone check.
+        self._goal_box = robot.grown(max(f.padding, config.zone_step_margin + 0.5 * SAMPLE_STEP))
         self._reset_goal_state()
 
     def _reset_goal_state(self):
@@ -185,6 +199,10 @@ class GridStepLoop:
         self._plan_failures = 0
         self._map_failures = 0
         self._step_failures = 0
+        self._zone_rejections = 0  # consecutive steps rejected by the zone check
+        self._forced_replan = ''  # why the next plan is a replan whatever the planner does (a rejected step)
+        self._requested: Goal | None = None  # the goal as requested, before snapping
+        self._snapped_on = ''  # grid the goal was last checked on: 'fine', 'coarse' or '' (no zone data)
         self._still_since = None  # odom stamp since which the robot has been below halt_speed
         self._halted = False  # still for halt_duration in the current HALT
         self._perceive_after = -math.inf
@@ -280,6 +298,11 @@ class GridStepLoop:
         self._perceived(TRACKS_TOPIC, stamp)
         return self._drain()
 
+    def zones(self, layer: ZoneLayer) -> list:
+        """The latest zone layer (``/map/zones`` and ``/map/zones/coarse``); an empty layer turns the checks off."""
+        self._zones = layer
+        return self._drain()
+
     def clock_reset(self) -> list:
         """The clock jumped back (simulation reset): forget every stamp from the old timeline."""
         self._latest.clear()
@@ -356,6 +379,11 @@ class GridStepLoop:
             self._finish(Error.INTERNAL, f'{reason} ({len(result.poses)} poses, {result.length:.2f} m)')
             return self._drain()
         self._step = step
+        conflict = self._zone_conflict(step)
+        if conflict is not None:
+            self._reject_step(conflict)
+            return self._drain()
+        self._zone_rejections = 0
         self._yield_check()
         return self._drain()
 
@@ -443,7 +471,12 @@ class GridStepLoop:
         self.goal = goal
         self._reset_goal_state()
         self._stationary.clear()
-        self._enter(State.HALT, 'new goal')
+        self._requested = goal
+        ok, note = self._snap_goal()
+        if not ok:
+            self._finish(Error.NO_PATH, note)
+            return
+        self._enter(State.HALT, f'new goal; {note}' if note else 'new goal')
 
     def _finish(self, error: Error, message: str, publish: bool = True):
         goal = self.goal
@@ -455,6 +488,12 @@ class GridStepLoop:
         self._step = None
 
     def _enter(self, state: State, detail: str = ''):
+        if state == State.PLAN:
+            ok, note = self._resnap_goal()
+            if not ok:
+                self._finish(Error.NO_PATH, note)
+                return
+            detail = f'{detail}; {note}' if detail and note else detail or note
         self.state = state
         self._state_since = self._now
         self._publish(detail)
@@ -562,6 +601,11 @@ class GridStepLoop:
     def _ahead_plan(self):
         if self._outstanding != 'step' or self._pending is not None:
             return
+        ok, note = self._resnap_goal()
+        if not ok:  # the running step stops at its end, and the next PLAN fails the goal
+            return
+        if note:
+            self._publish(note)
         self._ahead = 'plan'
         self._effects.append(Plan(self.goal))
 
@@ -579,6 +623,10 @@ class GridStepLoop:
         first plan, else ''. Plans that keep the route (``reused``) aren't replans (delivery_bot_core#67)."""
         first = self._plans == 0
         self._plans += 1
+        forced, self._forced_replan = self._forced_replan, ''
+        if forced and not first:
+            self.replans += 1
+            return f'replanned: {forced}' + ('' if result.reused or not result.reason else f', {result.reason}')
         if first or result.reused:
             return ''
         self.replans += 1
@@ -595,7 +643,7 @@ class GridStepLoop:
         if joined is None:
             return
         step = StepPoses(joined.poses, 0.0, joined.end_s, joined.direction)
-        if self._crossing_track(step) is not None:
+        if self._crossing_track(step) is not None or self._zone_conflict(step) is not None:
             return
         self.steps += 1
         self._step = step
@@ -603,3 +651,55 @@ class GridStepLoop:
         self._publish(f'step {self.steps + 1} joined' + (f'; {replan}' if replan else ''))
         self._effects.append(ExecuteStep(step, c.max_speed, joined.end_s, replace=True))
         self._arm_ahead()
+
+    # ---- zones: steps that leave the allowed zones, goals in forbidden zones (delivery_bot_core#66) --------------
+
+    def _zone_conflict(self, step: StepPoses) -> StepConflict | None:
+        """The first forbidden zone cell the robot would touch while it drives ``step``, on the fine window."""
+        if not self.config.zones_enabled:
+            return None
+        return step_conflict(self._zones.fine, step.poses, self._step_box, self._allowed)
+
+    def _reject_step(self, conflict: StepConflict):
+        """A step that would leave the allowed zones is not driven: replan from HALT (the next plan counts as a
+        replan, also when the planner keeps its route), FAILED (``ERROR_NO_PATH``) after ``max_replan_failures`` such
+        steps in a row."""
+        self._zone_rejections += 1
+        self._forced_replan = 'step leaves the allowed zones'
+        limit = self.config.max_replan_failures
+        detail = (f'step leaves the allowed zones ({self._zone_rejections}/{limit}): zone {conflict.code} at '
+                  f'({conflict.x:.2f}, {conflict.y:.2f}), {conflict.s:.2f} m into the step')
+        self._step = None
+        if self._zone_rejections >= limit:
+            self._finish(Error.NO_PATH, detail)
+        else:
+            self._enter(State.HALT, detail)
+
+    def _snap_goal(self) -> tuple[bool, str]:
+        """Checks the requested goal against the zones and moves it out of a forbidden zone. Returns (ok, note):
+        not ok if no allowed cell is within ``goal_snap_radius``; the note describes a move or the rejection."""
+        goal = self._requested
+        if not self.config.zones_enabled or goal is None:
+            return True, ''
+        snap = snap_goal(self._zones, goal.pose, self._goal_box, self._allowed, self.config.goal_snap_radius)
+        self._snapped_on = snap.grid
+        where = f'({goal.pose.x:.2f}, {goal.pose.y:.2f})'
+        if snap.pose is None:
+            return False, (f'goal {where} in zone {snap.code}: no allowed cell where the robot fits within '
+                           f'{self.config.goal_snap_radius:.1f} m ({snap.grid} zones)')
+        if snap.pose != self.goal.pose:
+            self.goal = replace(self.goal, pose=snap.pose)
+        if not snap.moved:
+            return True, ''
+        return True, (f'goal moved from {where} (zone {snap.code}) to ({snap.pose.x:.2f}, {snap.pose.y:.2f}), '
+                      f'{snap.distance:.2f} m ({snap.grid} zones)')
+
+    def _resnap_goal(self) -> tuple[bool, str]:
+        """A goal checked on the coarse zones (or without zone data) is checked again once the fine window contains
+        it: the coarse zones were downsampled with "allowed wins"."""
+        goal = self._requested
+        fine = self._zones.fine
+        if not self.config.zones_enabled or goal is None or self._snapped_on == 'fine' or fine is None or \
+                not fine.contains(goal.pose.x, goal.pose.y):
+            return True, ''
+        return self._snap_goal()
