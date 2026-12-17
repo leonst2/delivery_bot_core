@@ -75,14 +75,29 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   node logs every search with its reason.
 
 - **Chunked maps (delivery_bot_core#73):** `/costmap/global` then covers only the map server's window (3 × 3 chunks
-  of 50 m around the robot). A goal in the window is searched there as before. A goal outside it, or a search in
-  the window that finds no path, is searched on the coarse map instead: its static costs (obstacles lethal,
-  inflation as the costmap computes it, `coarse.*` parameters) with the fine window laid over them, each coarse cell
-  inside the window replaced by its fine cells (lethal if any is, else unknown if any is, else the highest cost). The
-  lattice is 0.25 m either way, and coarse lethal cells cover every fine one, so a route found there is also free on
-  the window. Smoothing and validation use the same grid as the search. The kept route's check
-  (`reuse.check_window`) and the join use the fine window. The Augsburg coarse map (2800 × 1200) takes about 100 ms
-  for the costs and the overlay and 70–125 ms per 150–280 m route (`test_coarse_route.cpp`).
+  of 50 m around the robot). A goal in the window is searched there as before. For a goal outside it, or a search in
+  the window that finds no path, the planner uses the coarse map: its static costs (obstacles lethal, inflation as
+  the costmap computes it, `coarse.*` parameters) with the fine window laid over them, each coarse cell inside the
+  window replaced by its fine cells (lethal if any is, else unknown if any is, else the highest cost). Coarse lethal
+  cells cover every fine one, so a route found there is also free on the window.
+- **Route guide (delivery_bot_core#65):** the coarse map only gives a 2D route; Hybrid A* runs only in the window.
+  A kinematic search over the whole coarse map got trapped by hard zones far from the robot (2 m sidewalks, jogs at
+  side-street mouths) that the 2D heuristic doesn't see: 24 s for a 334 m Augsburg route, timeouts for longer ones.
+  The route (`route_guide.hpp`) is an 8-connected Dial Dijkstra from the goal on the coarse overlay for the footprint
+  centroid (cells blocked as in the heuristic), each step's length weighted with 1 + `cost_weight` × cell cost / 100 so
+  it keeps to the middle of inflated sidewalks, descended from the start with a fixed neighbour order. No route:
+  `ERROR_NO_PATH`. The subgoal is the farthest route point, before the route first leaves the window, that lies
+  `route_guide.window_margin` inside the window edge (at most a quarter of the window's smaller side) and at least
+  `reuse.check_window` along the route; its heading is the route direction over 2 m, and the point is walked back
+  cell by cell until that pose is collision-free on the window. Hybrid A* runs from the start to it (usual goal
+  tolerance); a failed search is retried 5 m further back, three subgoals in all. The result is the kinematic path
+  followed by the rest of the route as poses (route headings, same spacing, no kinematics), so `/plan` shows the
+  whole route; `length` covers both, `cost`, `max_curvature` and `min_clearance` the kinematic part. The executive
+  moves only one step per plan, so it only drives the kinematic part: the node keeps where that part ends (not in the
+  message), and a kept route is dropped (`route guide ahead (d m kinematic)`) once less than
+  `route_guide.min_kinematic_ahead` of it is left ahead of the robot (at least `reuse.check_window` plus the farthest
+  join, 10 m), so the check window and the join always lie on it. `route_guide.enabled: false` restores the
+  whole-map Hybrid A* on the coarse overlay.
 - **Zones (delivery_bot_core#65):** routes stay on sidewalks and cross streets only at marked crosswalks. In the window
   the costmap has made the forbidden zones lethal already (`/costmap/global`). The coarse costs do the same with
   `/map/zones/coarse`: cells of a code outside `zones.allowed` (not 0, "no data") are lethal before the inflation, as
@@ -132,6 +147,9 @@ Hybrid-A* over (x, y, heading bin, driving direction):
 | `coarse_map_topic` | `/map/coarse` | coarse map of a chunked map; empty: none |
 | `coarse.occupied_threshold`, `coarse.inflation.radius`, `coarse.inflation.decay` | 65, 1.0 m, 3.0 1/m | the coarse map's costs; keep them equal to the costmap's `occupied_threshold` and `inflation.*` |
 | `coarse_zones_topic` | `/map/zones/coarse` | zone layer of the coarse map; empty: none |
+| `route_guide.enabled` | true | goals outside the window: 2D route on the coarse map, Hybrid A* only in the window (false: Hybrid A* on the coarse map) |
+| `route_guide.window_margin` | 10.0 m | the subgoal's distance to the window edge |
+| `route_guide.min_kinematic_ahead` | 20.0 m | a kept route needs this much kinematic path ahead of the robot (at least `reuse.check_window` + 5 m) |
 | `zones.allowed` | `[3, 4, 6, 10]` | zone codes the robot may drive on (sidewalk, marked crosswalk, traffic island, bridge sidewalk); keep it equal to the costmap's `zones.allowed` |
 
 ## Tests and tuning
@@ -144,8 +162,13 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   narrow gap, enclosed goal) with every path checked for its endpoints, collisions (refined swept check) and
   curvature ≤ 1/R_min; errors, time limit, cancellation; byte-identical paths across runs and instances; re-plan reuse
   and its fallbacks; the planar TF chain; and the benchmark below.
+  The route guide (`test_route_guide.cpp`): 2D routes (exact ends, unreachable, middle of a costly corridor), route
+  poses, a 2 m strip with a jog the robot can't pass 150 m away (the whole-map search fails after its 1 s, the route
+  guide plans in the window in a few thousand expansions, collision-free, deterministic), and a retried subgoal.
 - `test_planner_node`: the node in-process (no map, plan and `/plan` with uniform spacing and the metrics, start from
-  TF, wrong goal frame, a coarse route blocked by a street (`ERROR_NO_PATH`) and through a crosswalk).
+  TF, wrong goal frame, a goal outside the window with the route guide (to the goal, `length` with the route, a kept
+  route dropped near the end of its kinematic part), a coarse route blocked by a street (`ERROR_NO_PATH`) and through a
+  crosswalk).
 - `test_steps` (pytest): `segment` on straight, S-curve and U-turn paths: exact step lengths, shorter last piece of a
   run, never across a cusp, reverse direction, start mid-path and on a cusp, end of path, the `nav_msgs` wrapper.
 
