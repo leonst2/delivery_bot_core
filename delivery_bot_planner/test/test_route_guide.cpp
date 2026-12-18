@@ -80,8 +80,9 @@ double distance_to_line(const Eigen::Vector2d & p, const std::vector<Eigen::Vect
 //   The 2D route passes it (its centroid cells keep the inscribed radius minus half a cell diagonal), the robot with
 //   its 1.25 m turning radius doesn't.
 // - B, the long one: straight on along the main corridor out of the window, then north and back west to the goal.
-// The map is 80 x 80 m; `width_m` x `height_m` of it from the origin (the window, or all of it).
-dbc::Grid two_corridors(double resolution, double width_m, double height_m)
+// The map is 80 x 80 m; `width_m` x `height_m` of it from the origin (the window, or all of it). `gap_in_b`: a wall
+// across the main corridor at x = 36 m with a 0.5 m gap, which the 2D route passes and the robot doesn't.
+dbc::Grid two_corridors(double resolution, double width_m, double height_m, bool gap_in_b = false)
 {
   const double deg = dbg::kPi / 180.0;
   const Eigen::Vector2d bend{24.0, 12.0 + 12.0 * std::tan(20.0 * deg)};
@@ -103,6 +104,9 @@ dbc::Grid two_corridors(double resolution, double width_m, double height_m)
       }
       if (relative < 1.0) {
         grid.set(x, y, static_cast<std::int8_t>(std::lround(50.0 * relative)));
+      }
+      if (gap_in_b && std::abs(c.x() - 36.0) < 0.1 && std::abs(c.y() - 12.0) > 0.25) {
+        grid.set(x, y, 100);
       }
     }
   }
@@ -275,12 +279,14 @@ namespace
 struct TwoCorridors
 {
   dbc::Grid coarse = two_corridors(0.25, 80.0, 80.0);
-  dbc::Grid fine = two_corridors(0.05, 60.0, 60.0);
-  std::shared_ptr<const dbc::CollisionChecker> route_map = checker(dbp::overlay(coarse, fine));
+  dbc::Grid fine;
+  std::shared_ptr<const dbc::CollisionChecker> route_map;
   dbg::Pose2 start{5.0, 12.0, 0.0};
   dbg::Pose2 goal{0.0, 0.0, dbg::kPi / 2.0};  // set on corridor A's last leg, at y = 70 m
 
-  TwoCorridors()
+  explicit TwoCorridors(bool gap_in_b = false)
+  : fine(two_corridors(0.05, 60.0, 60.0, gap_in_b)),
+    route_map(checker(dbp::overlay(coarse, fine)))
   {
     const double deg = dbg::kPi / 180.0;
     goal.x = 24.0 + 12.0 * std::cos(140.0 * deg);
@@ -288,11 +294,12 @@ struct TwoCorridors
   }
 
   [[nodiscard]] dbp::GuidedPlan plan(
-    const dbp::RouteGuideParams & params, const std::vector<dbp::BlockedDisk> & blocked) const
+    const dbp::RouteGuideParams & params, const std::vector<dbp::BlockedDisk> & blocked,
+    std::chrono::steady_clock::duration time_limit = std::chrono::seconds(20)) const
   {
     dbp::HybridAStar window(checker(fine));
     dbp::PlanLimits limits;
-    limits.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    limits.deadline = std::chrono::steady_clock::now() + time_limit;
     const auto t0 = std::chrono::steady_clock::now();
     dbp::GuidedPlan guided = dbp::plan_guided(window, *route_map, start, goal, params, limits, blocked);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -401,7 +408,14 @@ TEST(RouteGuide, ABlockedDiskClosesTheRouteCells)
   for (const auto & p : around.points) {
     EXPECT_GT((p - Eigen::Vector2d{10.0, 5.0}).norm(), 2.0);
   }
-  EXPECT_FALSE(dbp::route_2d(*map, {2.0, 5.0}, {18.0, 5.0}, 0.32, 1.0, {{{2.0, 5.0}, 0.2}}).points.empty());
+  // A 1 m disk just behind the start closes the start's cell and its neighbours behind it: the start stays open and
+  // the route leaves it forwards.
+  const dbp::Route2D behind = dbp::route_2d(*map, {2.0, 5.0}, {18.0, 5.0}, 0.32, 1.0, {{{1.1, 5.0}, 1.0}});
+  ASSERT_GE(behind.points.size(), 2U);
+  EXPECT_LE((behind.points.front() - Eigen::Vector2d{1.1, 5.0}).norm(), 1.0);
+  for (std::size_t i = 1; i < behind.points.size(); ++i) {
+    EXPECT_GT((behind.points[i] - Eigen::Vector2d{1.1, 5.0}).norm(), 1.0) << i;
+  }
   // A disk over the goal closes it off.
   EXPECT_TRUE(dbp::route_2d(*map, {2.0, 5.0}, {18.0, 5.0}, 0.32, 1.0, {{{18.0, 5.0}, 1.0}}).points.empty());
 }
@@ -411,8 +425,8 @@ TEST(RouteGuide, BlockedDisksAreKeptPerGoal)
   dbp::RouteBlocks blocks;
   const dbg::Pose2 goal{30.0, 70.0, 1.0};
   EXPECT_TRUE(blocks.for_goal(goal).empty());
-  blocks.add(goal, {{{24.0, 12.0}, 2.0}});
-  blocks.add(goal, {{{40.0, 12.0}, 2.0}});
+  blocks.add(goal, {{{24.0, 12.0}, 2.0}}, 8);
+  blocks.add(goal, {{{40.0, 12.0}, 2.0}}, 8);
   ASSERT_EQ(blocks.for_goal(goal).size(), 2U);
   EXPECT_EQ(blocks.for_goal(goal)[1].centre.x(), 40.0);
   EXPECT_EQ(blocks.for_goal({30.0, 70.0, 1.0 + 1e-9}).size(), 2U);  // the same goal
@@ -420,8 +434,125 @@ TEST(RouteGuide, BlockedDisksAreKeptPerGoal)
   EXPECT_TRUE(blocks.for_goal({31.0, 70.0, 1.0}).empty());
   EXPECT_TRUE(blocks.for_goal(goal).empty());
   // Adding for another goal starts over.
-  blocks.add(goal, {{{24.0, 12.0}, 2.0}});
-  blocks.add({0.0, 0.0, 0.0}, {{{5.0, 5.0}, 1.0}});
+  blocks.add(goal, {{{24.0, 12.0}, 2.0}}, 8);
+  blocks.add({0.0, 0.0, 0.0}, {{{5.0, 5.0}, 1.0}}, 8);
   ASSERT_EQ(blocks.for_goal({0.0, 0.0, 0.0}).size(), 1U);
   EXPECT_EQ(blocks.for_goal({0.0, 0.0, 0.0})[0].radius, 1.0);
+  // At most max_disks: the oldest go first.
+  for (int i = 0; i < 5; ++i) {
+    blocks.add(goal, {{{1.0 * i, 0.0}, 2.0}, {{1.0 * i, 1.0}, 2.0}}, 4);
+  }
+  ASSERT_EQ(blocks.for_goal(goal).size(), 4U);
+  EXPECT_EQ(blocks.for_goal(goal)[0].centre, (Eigen::Vector2d{3.0, 0.0}));
+  EXPECT_EQ(blocks.for_goal(goal)[3].centre, (Eigen::Vector2d{4.0, 1.0}));
+  // A new coarse map clears them for every goal and counts the generation on.
+  const std::uint64_t generation = blocks.generation();
+  blocks.clear();
+  EXPECT_TRUE(blocks.for_goal(goal).empty());
+  EXPECT_EQ(blocks.generation(), generation + 1);
+}
+
+// delivery_bot_core#77: a failed search reports the expanded node closest to the goal; a successful one doesn't.
+TEST(RouteGuide, AFailedSearchReportsItsClosestNode)
+{
+  // Two rooms joined by a 0.7 m corridor with a right-angle turn, which the 2D heuristic passes and the robot doesn't.
+  dbc::Grid rooms(160, 160, 0.05, 0.0, 0.0, std::int8_t{100});
+  for (int y = 0; y < 160; ++y) {
+    for (int x = 0; x < 160; ++x) {
+      const double cx = (x + 0.5) * 0.05;
+      const double cy = (y + 0.5) * 0.05;
+      const bool first = cx > 0.5 && cx < 3.5 && cy > 0.5 && cy < 3.5;
+      const bool second = cx > 3.0 && cx < 7.0 && cy > 5.0 && cy < 8.0;
+      const bool east = cx >= 3.5 && cx < 5.0 && cy > 1.65 && cy < 2.35;
+      const bool north = cx > 4.3 && cx < 5.0 && cy > 1.65 && cy <= 5.0;
+      if (first || second || east || north) {
+        rooms.set(x, y, 0);
+      }
+    }
+  }
+  const auto map = checker(rooms);
+  const dbg::Pose2 start{1.2, 2.0, 0.0};
+  dbp::HybridAStar planner(map);
+  const dbp::PlanResult failed = planner.plan(start, {5.0, 6.5, 0.0});
+  ASSERT_EQ(failed.error, dbp::PlanError::kNoPath);
+  ASSERT_TRUE(failed.closest.has_value());
+  const dbg::Pose2 closest = failed.closest.value_or(start);
+  EXPECT_GT(closest.x, start.x + 0.5);  // towards the corridor
+  // Deterministic, ties included (the first expanded node wins): a second planner reports the same node.
+  dbp::HybridAStar other(map);
+  const dbp::PlanResult again = other.plan(start, {5.0, 6.5, 0.0});
+  ASSERT_TRUE(again.closest.has_value());
+  const dbg::Pose2 same = again.closest.value_or(start);
+  EXPECT_EQ(same.x, closest.x);
+  EXPECT_EQ(same.y, closest.y);
+  EXPECT_EQ(same.yaw, closest.yaw);
+  // Found: no closest node.
+  const dbp::PlanResult found = planner.plan(start, {2.5, 2.0, 0.0});
+  ASSERT_EQ(found.error, dbp::PlanError::kNone);
+  EXPECT_FALSE(found.closest.has_value());
+}
+
+// After max_reroutes reroutes the plan fails with the disks it blocked: here the long corridor has a gap the robot
+// can't pass either.
+TEST(RouteGuide, ReroutesEndAfterMaxReroutes)
+{
+  const TwoCorridors map(true);
+  dbp::RouteGuideParams params;
+  params.max_reroutes = 1;
+  const dbp::GuidedPlan guided = map.plan(params, {});
+  EXPECT_EQ(guided.kinematic.error, dbp::PlanError::kNoPath);
+  EXPECT_EQ(guided.reroutes, 1U);
+  EXPECT_EQ(guided.attempts, 6U);
+  ASSERT_EQ(guided.blocked.size(), 1U);  // the bend's; the gap's would only be blocked for another reroute
+  EXPECT_LT((guided.blocked[0].centre - Eigen::Vector2d{24.0, 16.37}).norm(), 2.0);
+}
+
+TEST(RouteGuide, NoDiskNextToTheStartAndNoDiskAfterATimeout)
+{
+  // A wall with a 0.5 m gap 2 m ahead of the start on the strip: the fine heuristic is closed there, so the searches
+  // expand nothing and fail at the gap, next to the start: nothing is blocked.
+  const dbc::Grid coarse = strip(0.25, 200.0, 40.0);
+  dbc::Grid fine = strip(0.05, 60.0, 40.0);
+  for (int y = 0; y < fine.height(); ++y) {
+    const double cy = (y + 0.5) * 0.05;
+    if (cy < 19.75 || cy > 20.25) {
+      for (int x = 140; x < 144; ++x) {
+        fine.set(x, y, 100);
+      }
+    }
+  }
+  const auto route_map = checker(dbp::overlay(coarse, fine));
+  dbp::HybridAStar window(checker(fine));
+  const auto near = dbp::plan_guided(window, *route_map, {5.0, 20.0, 0.0}, {190.0, 21.5, 0.0}, {});
+  EXPECT_EQ(near.kinematic.error, dbp::PlanError::kNoPath);
+  EXPECT_GE(near.attempts, 1U);
+  EXPECT_EQ(near.reroutes, 0U);
+  EXPECT_TRUE(near.blocked.empty());
+
+  // A search that runs out of time says nothing about the passage: no disk, no reroute.
+  const TwoCorridors map;
+  const dbp::GuidedPlan timed_out = map.plan({}, {}, std::chrono::milliseconds(0));
+  EXPECT_EQ(timed_out.kinematic.error, dbp::PlanError::kTimeout);
+  EXPECT_EQ(timed_out.reroutes, 0U);
+  EXPECT_TRUE(timed_out.blocked.empty());
+}
+
+TEST(RouteGuide, KeptDisksThatCloseEveryRouteAreDropped)
+{
+  // The strip has a single route; a kept disk across it closes it: planned again without the kept disks.
+  const dbc::Grid coarse = strip(0.25, 200.0, 40.0);
+  const dbc::Grid fine = strip(0.05, 60.0, 40.0);
+  const auto route_map = checker(dbp::overlay(coarse, fine));
+  dbp::HybridAStar window(checker(fine));
+  const auto guided =
+    dbp::plan_guided(window, *route_map, {5.0, 20.0, 0.0}, {190.0, 21.5, 0.0}, {}, {}, {{{100.0, 20.0}, 3.0}});
+  ASSERT_EQ(guided.kinematic.error, dbp::PlanError::kNone);
+  EXPECT_TRUE(guided.dropped_kept);
+  EXPECT_EQ(guided.reroutes, 0U);
+  EXPECT_TRUE(guided.blocked.empty());
+  // A kept disk that leaves a route is used, not dropped.
+  const auto kept =
+    dbp::plan_guided(window, *route_map, {5.0, 20.0, 0.0}, {190.0, 21.5, 0.0}, {}, {}, {{{100.0, 10.0}, 3.0}});
+  ASSERT_EQ(kept.kinematic.error, dbp::PlanError::kNone);
+  EXPECT_FALSE(kept.dropped_kept);
 }
