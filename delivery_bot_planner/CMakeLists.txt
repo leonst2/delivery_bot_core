@@ -37,6 +37,7 @@ add_library(planner_core SHARED
   src/resample.cpp
   src/path_metrics.cpp
   src/smoothing.cpp
+  src/start_escape.cpp
 )
 target_include_directories(planner_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -93,6 +94,7 @@ if(BUILD_TESTING)
     test/test_benchmark.cpp
     test/test_coarse_route.cpp
     test/test_route_guide.cpp
+    test/test_start_escape.cpp
     TIMEOUT 300
   )
   target_link_libraries(test_planner_core planner_core)
