@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #include "delivery_bot_geometry/angle.hpp"
@@ -68,6 +69,21 @@ public:
       cost_[i] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(grid.data()[i]), 0, 100));
     }
     dist_.assign(cells, kUnreached);
+  }
+
+  /// Closes every cell whose centre lies in the disk.
+  void block(const dbc::Grid & grid, const BlockedDisk & disk)
+  {
+    const double r = std::max(disk.radius, 0.0);
+    const dbc::CellIndex lo = grid.world_to_cell(disk.centre.x() - r, disk.centre.y() - r);
+    const dbc::CellIndex hi = grid.world_to_cell(disk.centre.x() + r, disk.centre.y() + r);
+    for (int y = std::max(lo.y, 0); y <= std::min(hi.y, height_ - 1); ++y) {
+      for (int x = std::max(lo.x, 0); x <= std::min(hi.x, width_ - 1); ++x) {
+        if ((grid.cell_center(x, y) - disk.centre).squaredNorm() <= r * r) {
+          open_[grid.index(x, y)] = 0;
+        }
+      }
+    }
   }
 
   /// Runs from `goal` until `start` is settled (a collision-free start is in an open cell anyway; it is opened so
@@ -152,6 +168,21 @@ private:
 
 }  // namespace
 
+const std::vector<BlockedDisk> & RouteBlocks::for_goal(const dbg::Pose2 & goal)
+{
+  if (!goal_ || !dbg::approx_equal(*goal_, goal, 1e-6)) {
+    goal_ = goal;
+    disks_.clear();
+  }
+  return disks_;
+}
+
+void RouteBlocks::add(const dbg::Pose2 & goal, const std::vector<BlockedDisk> & disks)
+{
+  for_goal(goal);
+  disks_.insert(disks_.end(), disks.begin(), disks.end());
+}
+
 double Route2D::length() const
 {
   double length = 0.0;
@@ -163,7 +194,7 @@ double Route2D::length() const
 
 Route2D route_2d(
   const dbc::CollisionChecker & checker, const Eigen::Vector2d & start, const Eigen::Vector2d & goal, double clearance,
-  double cost_weight)
+  double cost_weight, const std::vector<BlockedDisk> & blocked)
 {
   const dbc::Grid & grid = checker.grid();
   const dbc::CellIndex s = grid.world_to_cell(start.x(), start.y());
@@ -175,6 +206,9 @@ Route2D route_2d(
   const std::size_t start_index = grid.index(s.x, s.y);
   const std::size_t goal_index = grid.index(g.x, g.y);
   RouteField field(grid, checker.distance_field(), clearance, cost_weight);
+  for (const BlockedDisk & disk : blocked) {
+    field.block(grid, disk);
+  }
   if (!field.run(goal_index, start_index)) {
     return route;
   }
@@ -223,16 +257,68 @@ std::vector<dbg::Pose2> route_poses(const Route2D & route, const Eigen::Vector2d
   return poses;
 }
 
-GuidedPlan plan_guided(
+namespace
+{
+
+struct WindowCut
+{
+  bool route_in_window{false};  // the route never leaves the window
+  std::ptrdiff_t subgoal{-1};   // the first subgoal candidate, -1: none
+};
+
+// The farthest route point, before the route first leaves the window, with the margin to the window edge (at most a
+// quarter of the window's smaller side): the fine search can't leave the window.
+WindowCut cut_at_window(const dbc::Grid & window, const Route2D & route, double window_margin)
+{
+  const double x0 = window.origin_x();
+  const double y0 = window.origin_y();
+  const double x1 = x0 + window.width() * window.resolution();
+  const double y1 = y0 + window.height() * window.resolution();
+  const double margin = std::min(window_margin, 0.25 * std::min(x1 - x0, y1 - y0));
+  const auto inside = [&](const Eigen::Vector2d & p, double m) {
+    return p.x() >= x0 + m && p.y() >= y0 + m && p.x() <= x1 - m && p.y() <= y1 - m;
+  };
+  WindowCut cut;
+  std::size_t leaves = 0;
+  while (leaves < route.points.size() && inside(route.points[leaves], 0.0)) {
+    ++leaves;
+  }
+  cut.route_in_window = leaves == route.points.size();
+  for (std::size_t k = 0; k < leaves && !cut.route_in_window; ++k) {
+    if (inside(route.points[k], margin)) {
+      cut.subgoal = static_cast<std::ptrdiff_t>(k);
+    }
+  }
+  return cut;
+}
+
+// The point of points[0..last] nearest to p (the first one on a tie).
+std::size_t nearest_point(const std::vector<Eigen::Vector2d> & points, const Eigen::Vector2d & p, std::size_t last)
+{
+  std::size_t nearest = 0;
+  for (std::size_t k = 1; k <= last && k < points.size(); ++k) {
+    if ((points[k] - p).squaredNorm() < (points[nearest] - p).squaredNorm()) {
+      nearest = k;
+    }
+  }
+  return nearest;
+}
+
+// One route and its subgoal attempts (plan_guided without the reroutes). `block_at`: where to block if every attempt
+// ended in kNoPath: the farthest of, per attempt, the route point past the one its search came closest to (or its
+// subgoal if it expanded nothing).
+GuidedPlan guide_once(
   HybridAStar & fine, const dbc::CollisionChecker & route_map, const dbg::Pose2 & start, const dbg::Pose2 & goal,
-  const RouteGuideParams & params, const PlanLimits & limits)
+  const RouteGuideParams & params, const PlanLimits & limits, const std::vector<BlockedDisk> & blocked,
+  std::optional<Eigen::Vector2d> & block_at)
 {
   GuidedPlan out;
   out.kinematic.error = PlanError::kNoPath;
+  block_at.reset();
   const Eigen::Vector2d & centre = fine.footprint_centre();
   const Route2D route = route_2d(
     route_map, start.transform(centre), goal.transform(centre), route_map.footprint().inscribed_radius(),
-    fine.params().cost_weight);
+    fine.params().cost_weight, blocked);
   if (route.points.size() < 2) {
     return out;
   }
@@ -243,32 +329,15 @@ GuidedPlan plan_guided(
     s[i] = s[i - 1] + (route.points[i] - route.points[i - 1]).norm();
   }
 
-  const dbc::Grid & window = fine.checker().grid();
-  const double x0 = window.origin_x();
-  const double y0 = window.origin_y();
-  const double x1 = x0 + window.width() * window.resolution();
-  const double y1 = y0 + window.height() * window.resolution();
-  const double margin = std::min(params.window_margin, 0.25 * std::min(x1 - x0, y1 - y0));
-  const auto inside = [&](const Eigen::Vector2d & p, double m) {
-    return p.x() >= x0 + m && p.y() >= y0 + m && p.x() <= x1 - m && p.y() <= y1 - m;
-  };
-  // The fine search can't leave the window: only the route up to where it first leaves the window counts.
-  std::size_t leaves = 0;
-  while (leaves < route.points.size() && inside(route.points[leaves], 0.0)) {
-    ++leaves;
-  }
-  if (leaves == route.points.size()) {
+  const WindowCut cut = cut_at_window(fine.checker().grid(), route, params.window_margin);
+  if (cut.route_in_window) {
     out.route_in_window = true;
     return out;
   }
-  // The farthest route point before that with the margin to the window edge.
-  std::ptrdiff_t i = -1;
-  for (std::size_t k = 0; k < leaves; ++k) {
-    if (inside(route.points[k], margin)) {
-      i = static_cast<std::ptrdiff_t>(k);
-    }
-  }
+  std::ptrdiff_t i = cut.subgoal;
   const auto at = [](const std::vector<double> & v, std::ptrdiff_t k) { return v[static_cast<std::size_t>(k)]; };
+  // Past the farthest route point (up to its subgoal) a failed search came closest to, or that subgoal.
+  std::size_t block = kNone;
   for (int attempt = 0; attempt < params.attempts && i >= 0; ++attempt) {
     while (i >= 0 && at(s, i) >= params.min_subgoal_distance &&
            fine.checker().in_collision(poses[static_cast<std::size_t>(i)])) {
@@ -277,7 +346,8 @@ GuidedPlan plan_guided(
     if (i < 0 || at(s, i) < params.min_subgoal_distance) {
       break;
     }
-    const dbg::Pose2 subgoal = poses[static_cast<std::size_t>(i)];
+    const auto index = static_cast<std::size_t>(i);
+    const dbg::Pose2 subgoal = poses[index];
     const std::size_t expanded = out.kinematic.expanded;
     PlanResult result = fine.plan(start, subgoal, limits);
     ++out.attempts;
@@ -288,6 +358,11 @@ GuidedPlan plan_guided(
       out.route.assign(poses.begin() + i + 1, poses.end());
       return out;
     }
+    const std::size_t past =
+      result.closest
+        ? std::min(nearest_point(route.points, result.closest->transform(centre), index) + 1, route.points.size() - 1)
+        : index;
+    block = block == kNone ? past : std::max(block, past);
     out.kinematic = std::move(result);
     if (out.kinematic.error != PlanError::kNoPath && out.kinematic.error != PlanError::kInvalidGoal) {
       return out;  // timeout, cancelled, invalid start: no point in another subgoal
@@ -297,9 +372,47 @@ GuidedPlan plan_guided(
       --i;
     }
   }
+  if (block != kNone) {  // every attempt ended in kNoPath (or kInvalidGoal)
+    block_at = route.points[block];
+  }
   out.kinematic.error = PlanError::kNoPath;
   out.kinematic.path = {};
   return out;
+}
+
+}  // namespace
+
+GuidedPlan plan_guided(
+  HybridAStar & fine, const dbc::CollisionChecker & route_map, const dbg::Pose2 & start, const dbg::Pose2 & goal,
+  const RouteGuideParams & params, const PlanLimits & limits, const std::vector<BlockedDisk> & blocked)
+{
+  const Eigen::Vector2d & centre = fine.footprint_centre();
+  const Eigen::Vector2d start_centre = start.transform(centre);
+  const Eigen::Vector2d goal_centre = goal.transform(centre);
+  std::vector<BlockedDisk> all = blocked;
+  std::vector<BlockedDisk> added;
+  std::size_t attempts = 0;
+  std::size_t expanded = 0;
+  for (int reroute = 0;; ++reroute) {
+    std::optional<Eigen::Vector2d> block_at;
+    GuidedPlan out = guide_once(fine, route_map, start, goal, params, limits, all, block_at);
+    attempts += out.attempts;
+    expanded += out.kinematic.expanded;
+    out.attempts = attempts;
+    out.kinematic.expanded = expanded;
+    out.reroutes = static_cast<std::size_t>(reroute);
+    out.blocked = added;
+    // A passage next to the start or the goal isn't one to route around: blocking it would close them off.
+    const auto near_end = [&](const Eigen::Vector2d & p) {
+      return (p - start_centre).norm() < params.block_radius || (p - goal_centre).norm() < params.block_radius;
+    };
+    if (!block_at || reroute >= params.max_reroutes || near_end(*block_at)) {
+      return out;
+    }
+    const BlockedDisk disk{*block_at, params.block_radius};
+    all.push_back(disk);
+    added.push_back(disk);
+  }
 }
 
 }  // namespace delivery_bot_planner
