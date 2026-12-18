@@ -112,6 +112,9 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
   route_params_.window_margin = declare_parameter("route_guide.window_margin", route_params_.window_margin);
   route_params_.min_kinematic_ahead =
     declare_parameter("route_guide.min_kinematic_ahead", route_params_.min_kinematic_ahead);
+  route_params_.max_reroutes = static_cast<int>(std::max<std::int64_t>(
+    declare_parameter("route_guide.max_reroutes", static_cast<std::int64_t>(route_params_.max_reroutes)), 0));
+  route_params_.block_radius = std::max(declare_parameter("route_guide.block_radius", route_params_.block_radius), 0.0);
   route_params_.min_subgoal_distance = reuse_params_.check_window;
   // A kept route's check window and its join (up to join_ahead.back()) must lie on the kinematic part.
   const double kinematic_floor = reuse_params_.check_window + reuse_params_.join_ahead.back();
@@ -434,6 +437,7 @@ PlannerNode::Snapshot PlannerNode::snapshot(const PlanPath::Goal & goal)
   snap.previous_path = last_path_;
   snap.previous_route = last_route_;
   snap.previous_goal = last_goal_;
+  snap.blocked = route_blocks_.for_goal(to_pose(goal.goal.pose));
   if (goal.start.header.frame_id.empty()) {
     snap.start = tf_.lookup(map_frame_, base_frame_);
   } else if (goal.start.header.frame_id == map_frame_) {
@@ -464,10 +468,11 @@ std::uint8_t PlannerNode::check_request(const Snapshot & snap, const PlanPath::G
 PlanResult PlannerNode::search(
   const Snapshot & snap, const dbg::Pose2 & target, const std::shared_ptr<GoalHandle> & goal_handle,
   std::chrono::steady_clock::time_point started, std::string & replan_reason, std::shared_ptr<const HybridAStar> & used,
-  std::vector<dbg::Pose2> & route) const
+  std::vector<dbg::Pose2> & route, std::vector<BlockedDisk> & blocked) const
 {
   used = snap.planner;
   route.clear();
+  blocked.clear();
   const dbg::Pose2 start = snap.start.value_or(dbg::Pose2{});
   // Fast path: the route to the same goal still fits close ahead (delivery_bot_core#67).
   ReuseResult reuse =
@@ -529,9 +534,17 @@ PlanResult PlannerNode::search(
   }
   // The coarse map gives only a 2D route; Hybrid A* runs in the window, to a subgoal on that route.
   const double overlay_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-  GuidedPlan guided = plan_guided(*snap.planner, *checker, start, target, route_params_, limits);
+  GuidedPlan guided = plan_guided(*snap.planner, *checker, start, target, route_params_, limits, snap.blocked);
   if (guided.route_in_window && in_window) {
     return std::move(*in_window);  // the route never leaves the window, where the search found no path
+  }
+  if (guided.kinematic.error == PlanError::kNone || guided.kinematic.error == PlanError::kNoPath) {
+    blocked = std::move(guided.blocked);  // a timeout or cancel says nothing about the passages
+  }
+  if (guided.reroutes > 0) {
+    RCLCPP_INFO(
+      get_logger(), "PlanPath: route guide rerouted %zu time(s) around an undrivable passage (%zu disk(s) kept)",
+      guided.reroutes, snap.blocked.size() + blocked.size());
   }
   if (guided.kinematic.error == PlanError::kNone) {
     RCLCPP_INFO(
@@ -575,7 +588,12 @@ void PlannerNode::execute(const std::shared_ptr<GoalHandle> & goal_handle)
   std::string replan_reason;
   std::shared_ptr<const HybridAStar> used;
   std::vector<dbg::Pose2> route;
-  const PlanResult planned = search(snap, target, goal_handle, started, replan_reason, used, route);
+  std::vector<BlockedDisk> blocked;
+  const PlanResult planned = search(snap, target, goal_handle, started, replan_reason, used, route, blocked);
+  if (!blocked.empty()) {
+    const std::lock_guard<std::mutex> lock(state_mutex_);
+    route_blocks_.add(target, blocked);
+  }
   const bool reused = replan_reason.empty();
   result->reused = reused;
   result->replan_reason = replan_reason;

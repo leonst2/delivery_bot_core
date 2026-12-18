@@ -63,17 +63,20 @@ private:
     std::optional<delivery_bot_geometry::Path> previous_path;
     std::vector<delivery_bot_geometry::Pose2> previous_route;  // the route guide after previous_path, if any
     delivery_bot_geometry::Pose2 previous_goal;
+    std::vector<BlockedDisk> blocked;  // the route guide's blocked disks for this goal (delivery_bot_core#77)
   };
 
   [[nodiscard]] Snapshot snapshot(const PlanPath::Goal & goal);
   [[nodiscard]] std::uint8_t check_request(const Snapshot & snap, const PlanPath::Goal & goal) const;
   /// The reused previous path (`replan_reason` empty) or a fresh search (`replan_reason` says why). `used` is the
   /// planner whose map the result was found on: the fine window's, or the coarse map's. `route` is the route guide
-  /// after the (kinematic) result to a goal outside the window, empty if the result reaches the goal.
+  /// after the (kinematic) result to a goal outside the window, empty if the result reaches the goal. `blocked` are the
+  /// disks the route guide blocked to find it (or to fail with kNoPath), to keep for the goal.
   [[nodiscard]] PlanResult search(
     const Snapshot & snap, const delivery_bot_geometry::Pose2 & target, const std::shared_ptr<GoalHandle> & goal_handle,
     std::chrono::steady_clock::time_point started, std::string & replan_reason,
-    std::shared_ptr<const HybridAStar> & used, std::vector<delivery_bot_geometry::Pose2> & route) const;
+    std::shared_ptr<const HybridAStar> & used, std::vector<delivery_bot_geometry::Pose2> & route,
+    std::vector<BlockedDisk> & blocked) const;
   void execute(const std::shared_ptr<GoalHandle> & goal_handle);
   /// Smooths and validates a found path, fills the result from it and logs its metrics; returns the final path.
   /// Smooths a searched path (a reused one is smooth already) and fills the result's metrics.
@@ -131,6 +134,8 @@ private:
   std::vector<delivery_bot_geometry::Pose2> last_route_;
   ReuseParams reuse_params_;
   delivery_bot_geometry::Pose2 last_goal_;
+  // Passages the route guide routes around for the current goal (delivery_bot_core#77); a new goal clears them.
+  RouteBlocks route_blocks_;
 
   std::mutex plan_mutex_;  // one search at a time
 };
