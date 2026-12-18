@@ -495,6 +495,9 @@ std::uint8_t PlannerNode::check_request(const Snapshot & snap, const PlanPath::G
 
 bool PlannerNode::escape_start(Snapshot & snap) const
 {
+  if (!snap.start) {
+    return false;  // check_request has reported it
+  }
   const dbg::Pose2 start = *snap.start;
   const dbc::CollisionChecker & checker = snap.planner->checker();
   if (!checker.in_collision(start)) {
