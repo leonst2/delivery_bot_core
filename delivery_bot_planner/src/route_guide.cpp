@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -177,10 +178,19 @@ const std::vector<BlockedDisk> & RouteBlocks::for_goal(const dbg::Pose2 & goal)
   return disks_;
 }
 
-void RouteBlocks::add(const dbg::Pose2 & goal, const std::vector<BlockedDisk> & disks)
+void RouteBlocks::add(const dbg::Pose2 & goal, const std::vector<BlockedDisk> & disks, std::size_t max_disks)
 {
   for_goal(goal);
   disks_.insert(disks_.end(), disks.begin(), disks.end());
+  if (disks_.size() > max_disks) {
+    disks_.erase(disks_.begin(), disks_.end() - static_cast<std::ptrdiff_t>(max_disks));
+  }
+}
+
+void RouteBlocks::clear()
+{
+  disks_.clear();
+  ++generation_;
 }
 
 double Route2D::length() const
@@ -304,17 +314,35 @@ std::size_t nearest_point(const std::vector<Eigen::Vector2d> & points, const Eig
   return nearest;
 }
 
-// One route and its subgoal attempts (plan_guided without the reroutes). `block_at`: where to block if every attempt
-// ended in kNoPath: the farthest of, per attempt, the route point past the one its search came closest to (or its
-// subgoal if it expanded nothing).
+// The first of points[0..last] that the fine search's heuristic has closed (as DistanceHeuristic: closer to an
+// obstacle than the inscribed radius minus half a cell diagonal); `last` if none. A search that expanded nothing
+// failed there: the heuristic found no way from the start to its goal.
+std::size_t first_closed(
+  const std::vector<Eigen::Vector2d> & points, const dbc::CollisionChecker & fine, std::size_t last)
+{
+  const dbc::Grid & grid = fine.grid();
+  const double min_free = fine.footprint().inscribed_radius() - grid.resolution() * std::sqrt(2.0) / 2.0;
+  for (std::size_t k = 0; k <= last && k < points.size(); ++k) {
+    const dbc::CellIndex c = grid.world_to_cell(points[k].x(), points[k].y());
+    if (grid.contains(c.x, c.y) && fine.distance_field().at(c.x, c.y) < min_free) {
+      return k;
+    }
+  }
+  return last;
+}
+
+// One route and its subgoal attempts (plan_guided without the reroutes). `routed`: a route was found. `block_at`: set
+// if every attempt failed, to the farthest route point that a failed search came closest to (one point further on), or
+// for a search that expanded nothing, where its heuristic is closed.
 GuidedPlan guide_once(
   HybridAStar & fine, const dbc::CollisionChecker & route_map, const dbg::Pose2 & start, const dbg::Pose2 & goal,
-  const RouteGuideParams & params, const PlanLimits & limits, const std::vector<BlockedDisk> & blocked,
+  const RouteGuideParams & params, const PlanLimits & limits, const std::vector<BlockedDisk> & blocked, bool & routed,
   std::optional<Eigen::Vector2d> & block_at)
 {
   GuidedPlan out;
   out.kinematic.error = PlanError::kNoPath;
   block_at.reset();
+  routed = false;
   const Eigen::Vector2d & centre = fine.footprint_centre();
   const Route2D route = route_2d(
     route_map, start.transform(centre), goal.transform(centre), route_map.footprint().inscribed_radius(),
@@ -322,6 +350,7 @@ GuidedPlan guide_once(
   if (route.points.size() < 2) {
     return out;
   }
+  routed = true;
   std::vector<dbg::Pose2> poses = route_poses(route, centre, params.heading_window);
   poses.back() = {goal.x, goal.y, dbg::normalize_angle(goal.yaw)};
   std::vector<double> s(route.points.size(), 0.0);
@@ -361,7 +390,7 @@ GuidedPlan guide_once(
     const std::size_t past =
       result.closest
         ? std::min(nearest_point(route.points, result.closest->transform(centre), index) + 1, route.points.size() - 1)
-        : index;
+        : first_closed(route.points, fine.checker(), index);
     block = block == kNone ? past : std::max(block, past);
     out.kinematic = std::move(result);
     if (out.kinematic.error != PlanError::kNoPath && out.kinematic.error != PlanError::kInvalidGoal) {
@@ -382,6 +411,23 @@ GuidedPlan guide_once(
 
 }  // namespace
 
+namespace
+{
+
+// Whether a deadline or a cancel stops the plan before a reroute (route_2d itself has no check).
+std::optional<PlanError> stopped(const PlanLimits & limits)
+{
+  if (limits.cancelled && limits.cancelled()) {
+    return PlanError::kCancelled;
+  }
+  if (limits.deadline && std::chrono::steady_clock::now() >= *limits.deadline) {
+    return PlanError::kTimeout;
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
 GuidedPlan plan_guided(
   HybridAStar & fine, const dbc::CollisionChecker & route_map, const dbg::Pose2 & start, const dbg::Pose2 & goal,
   const RouteGuideParams & params, const PlanLimits & limits, const std::vector<BlockedDisk> & blocked)
@@ -389,29 +435,46 @@ GuidedPlan plan_guided(
   const Eigen::Vector2d & centre = fine.footprint_centre();
   const Eigen::Vector2d start_centre = start.transform(centre);
   const Eigen::Vector2d goal_centre = goal.transform(centre);
+  // A disk smaller than a cell diagonal closes at most a cell or two: the next route just passes next to it.
+  const double radius = std::max(params.block_radius, route_map.grid().resolution() * std::sqrt(2.0));
   std::vector<BlockedDisk> all = blocked;
   std::vector<BlockedDisk> added;
+  bool dropped_kept = false;
   std::size_t attempts = 0;
   std::size_t expanded = 0;
-  for (int reroute = 0;; ++reroute) {
+  for (int reroute = 0;;) {
+    bool routed = false;
     std::optional<Eigen::Vector2d> block_at;
-    GuidedPlan out = guide_once(fine, route_map, start, goal, params, limits, all, block_at);
+    GuidedPlan out = guide_once(fine, route_map, start, goal, params, limits, all, routed, block_at);
+    if (!routed && reroute == 0 && !dropped_kept && !all.empty()) {
+      // The kept disks close every route (passages they closed may be all that is left): once more without them.
+      all.clear();
+      dropped_kept = true;
+      continue;
+    }
     attempts += out.attempts;
     expanded += out.kinematic.expanded;
     out.attempts = attempts;
     out.kinematic.expanded = expanded;
     out.reroutes = static_cast<std::size_t>(reroute);
-    out.blocked = added;
+    out.dropped_kept = dropped_kept;
     // A passage next to the start or the goal isn't one to route around: blocking it would close them off.
     const auto near_end = [&](const Eigen::Vector2d & p) {
-      return (p - start_centre).norm() < params.block_radius || (p - goal_centre).norm() < params.block_radius;
+      return (p - start_centre).norm() < radius || (p - goal_centre).norm() < radius;
     };
     if (!block_at || reroute >= params.max_reroutes || near_end(*block_at)) {
+      out.blocked = added;
       return out;
     }
-    const BlockedDisk disk{*block_at, params.block_radius};
+    const BlockedDisk disk{*block_at, radius};
     all.push_back(disk);
-    added.push_back(disk);
+    added.push_back(disk);  // found by searches that ended in kNoPath: kept even if the next route is stopped
+    if (const auto stop = stopped(limits)) {
+      out.kinematic.error = *stop;
+      out.blocked = added;
+      return out;
+    }
+    ++reroute;
   }
 }
 

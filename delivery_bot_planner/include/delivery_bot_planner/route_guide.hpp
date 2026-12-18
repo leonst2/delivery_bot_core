@@ -15,6 +15,7 @@
 #define DELIVERY_BOT_PLANNER_ROUTE_GUIDE_HPP_
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -37,7 +38,8 @@ struct RouteGuideParams
   double retry_step{5.0};            // m, a failed subgoal is retried this far back along the route ...
   int attempts{3};                   // ... this many subgoals in all
   int max_reroutes{2};               // every subgoal failed: route around the failing passage this many times at most
-  double block_radius{2.0};          // m, the disk of route cells blocked around that passage
+  double block_radius{2.0};          // m, the disk of route cells blocked around it (at least a route cell diagonal)
+  int max_blocked{8};                // the node keeps at most this many disks per goal (the oldest go first)
 };
 
 /// Route cells closed for the footprint centroid: every cell whose centre is within `radius` of `centre`.
@@ -47,18 +49,25 @@ struct BlockedDisk
   double radius{0.0};
 };
 
-/// The disks blocked for one goal (kept by the node): asking for another goal clears them.
+/// The disks blocked for one goal (kept by the node): a new goal or a new coarse map clears them.
 class RouteBlocks
 {
 public:
   /// The disks for `goal` (equal within 1e-6, as the reuse check compares goals); clears them for another goal.
   const std::vector<BlockedDisk> & for_goal(const delivery_bot_geometry::Pose2 & goal);
-  /// Adds disks for `goal` (starts over if it is another goal).
-  void add(const delivery_bot_geometry::Pose2 & goal, const std::vector<BlockedDisk> & disks);
+  /// Adds disks for `goal` (starts over if it is another goal) and keeps the newest `max_disks` of them.
+  void add(const delivery_bot_geometry::Pose2 & goal, const std::vector<BlockedDisk> & disks, std::size_t max_disks);
+  /// The disks kept (for the last goal asked for).
+  [[nodiscard]] const std::vector<BlockedDisk> & disks() const { return disks_; }
+  /// Drops all disks (they belong to the coarse map they were found on) and counts a generation on.
+  void clear();
+  /// Counted on by clear(): disks found before it must not be added after it.
+  [[nodiscard]] std::uint64_t generation() const { return generation_; }
 
 private:
   std::optional<delivery_bot_geometry::Pose2> goal_;
   std::vector<BlockedDisk> disks_;
+  std::uint64_t generation_{0};
 };
 
 /// A 2D route of the footprint centroid, from the start's cell to the goal's (both ends exact).
@@ -91,6 +100,7 @@ struct GuidedPlan
   bool route_in_window{false};       // the 2D route never leaves the window: no subgoal (kinematic.error kNoPath)
   std::size_t reroutes{0};           // routes recomputed around a failing passage
   std::vector<BlockedDisk> blocked;  // the disks this plan added (one per reroute), not the ones passed in
+  bool dropped_kept{false};          // the disks passed in closed every route: planned without them
 };
 
 /// Plans to a goal outside `fine`'s window (or one the fine search couldn't reach in it): the 2D route on `route_map`
@@ -98,11 +108,15 @@ struct GuidedPlan
 /// least `window_margin`, at most a quarter of the window's smaller side, inside the window edge, before the route
 /// first leaves the window, with a collision-free pose on the fine map; walked back cell by cell), and Hybrid A* on
 /// `fine` from `start` to it. A failed fine search is retried `retry_step` m further back, `attempts` times in all.
-/// If every attempt ends in kNoPath, the route goes through a passage the robot can't drive: a `block_radius` disk is
-/// blocked around the first route point past the farthest one a search came closest to (PlanResult::closest; else
-/// the first subgoal) and the route is computed again, `max_reroutes` times at most. No disk is blocked near the
-/// start or the goal (within `block_radius` of either). `blocked` are the disks blocked before (the node's, per goal).
-/// kNoPath if the route doesn't exist, has no usable subgoal or every attempt of the last route fails.
+/// If every attempt ends in kNoPath, the route goes through a passage the robot can't drive: a `block_radius` disk
+/// (at least a cell diagonal of `route_map`) is blocked around the first route point past the farthest one a search
+/// came closest to (PlanResult::closest; if it expanded nothing, the first route point the fine heuristic closes, else
+/// its subgoal) and the route is computed again,
+/// `max_reroutes` times at most; a deadline or cancel before a reroute ends the plan (kTimeout, kCancelled). No disk is
+/// blocked near the start or the goal (within the radius of either). `blocked` are the disks blocked before (the
+/// node's, per goal); if they close every route, it plans once more without them (`dropped_kept`). kinematic.expanded
+/// sums all fine searches. kNoPath if the route doesn't exist, has no usable subgoal or every attempt of the last
+/// route fails.
 GuidedPlan plan_guided(
   HybridAStar & fine, const delivery_bot_collision::CollisionChecker & route_map,
   const delivery_bot_geometry::Pose2 & start, const delivery_bot_geometry::Pose2 & goal,
