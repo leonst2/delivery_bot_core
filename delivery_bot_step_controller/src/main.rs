@@ -133,6 +133,10 @@ impl State {
             .filter(|odom| now - odom.stamp <= stale_ns);
         if odom.is_none() {
             self.problem = Some("no current /odom".to_owned());
+        } else if pose.is_some() {
+            // Both fresh again: a short gap that the controller rode out leaves no warning behind (the problem is
+            // only ever an input problem).
+            self.problem = None;
         }
         Inputs {
             pose,
