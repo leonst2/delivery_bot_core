@@ -34,7 +34,8 @@ callbacks run never changes the output.
    the newest transform). Without it the cloud is dropped and the heartbeat warns.
 2. **Filter.** Drop points beyond `max_range` and points within `static_margin` of an occupied map cell. Free,
    unknown and off-map space count as not static.
-3. **Cluster.** Euclidean clustering on a grid index. The allowed gap is `cluster_tolerance`, growing to
+3. **Cluster.** Euclidean clustering on a grid index (cells with a diagonal of `cluster_tolerance`, whose points are
+   joined without comparing them; neighbouring cells are compared only until one close pair joins them). The allowed gap is `cluster_tolerance`, growing to
    `cluster_tolerance_per_meter` × range farther out, because neighbouring rays spread apart (a cyclist 11 m away at
    a grazing angle has points 0.6 m apart). Clusters with fewer than `min_cluster_points` or longer than
    `max_cluster_extent` (walls) are dropped. Side-camera points are single detections.
