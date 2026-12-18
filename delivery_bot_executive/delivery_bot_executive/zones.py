@@ -138,13 +138,14 @@ def sample_step(poses: list[Pose2], radius: float, spacing: float = SAMPLE_STEP)
 
 
 def step_conflict(grid: ZoneGrid | None, poses: list[Pose2], box: Box, allowed: frozenset[int],
-                  spacing: float = SAMPLE_STEP) -> StepConflict | None:
+                  spacing: float = SAMPLE_STEP, escape_band: float = 0.0) -> StepConflict | None:
     """The first forbidden zone cell the footprint ``box`` touches while it drives the step ``poses``, or None.
 
     The footprint is sampled every ``spacing`` (see :func:`sample_step`) and grown by ``spacing / 2``, so the swept
-    area between two samples is covered. Cells the footprint already touches at the step's first pose (the robot is
-    there) are exempt, so the robot can always leave a forbidden zone it stands in. Outside the grid there is no
-    data.
+    area between two samples is covered. If the footprint already touches forbidden cells at the step's first pose
+    (the robot is there), the forbidden cells under it grown by ``escape_band`` (m) are exempt, so the robot can leave
+    a forbidden zone it stands in, also along a border it lies over (the planner's start escape exempts the same
+    cells: keep the band equal to its start_escape.band). Outside the grid there is no data.
     """
     if grid is None or len(poses) < 2:
         return None
@@ -153,6 +154,8 @@ def step_conflict(grid: ZoneGrid | None, poses: list[Pose2], box: Box, allowed: 
         return forbidden(grid.code(ix, iy), allowed)
 
     exempt = set(footprint_cells(grid, poses[0], swept, bad))
+    if exempt and escape_band > 0.0:
+        exempt = set(footprint_cells(grid, poses[0], swept.grown(escape_band), bad))
     for s, pose in sample_step(poses, swept.radius(), spacing)[1:]:
         for ix, iy in footprint_cells(grid, pose, swept, lambda ix, iy: bad(ix, iy) and (ix, iy) not in exempt):
             x, y = grid.center(ix, iy)

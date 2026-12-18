@@ -133,6 +133,21 @@ def test_cells_under_the_start_pose_are_exempt():
     assert step_conflict(g, straight(0.0, -0.5), ROBOT, ALLOWED) is None  # reversing off it
 
 
+def test_the_escape_band_lets_a_robot_leave_a_border_it_lies_over():
+    # The robot ended a step 3 cm too far left: its step box (0.27 + 0.025 + 0.025 m) reaches 2 cm over the street
+    # border at y = 0.30 m, along its whole side. Turning away still touches new cells of the border row at first.
+    g = grid(cells=street_above(0.30))
+    away = arc(1.25, 0.5, left=False)
+    assert step_conflict(g, away, ROBOT.grown(0.025), ALLOWED) is not None
+    assert step_conflict(g, away, ROBOT.grown(0.025), ALLOWED, escape_band=0.1) is None
+    # The band doesn't let it drive onto the street: deeper than the band is still a conflict.
+    into = arc(1.25, 0.5, left=True)
+    assert step_conflict(g, into, ROBOT.grown(0.025), ALLOWED, escape_band=0.1) is not None
+    # A robot clear of the street gets no band: a step that touches the street 5 cm away is rejected.
+    clear = grid(cells=street_above(0.35))
+    assert step_conflict(clear, into, ROBOT.grown(0.025), ALLOWED, escape_band=0.1) is not None
+
+
 def test_no_data_and_outside_the_grid_are_not_forbidden():
     g = grid(cells=street_above(0.40, code=NO_DATA))
     assert step_conflict(g, arc(1.25, 0.5), ROBOT, ALLOWED) is None

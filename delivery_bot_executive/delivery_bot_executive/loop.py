@@ -77,6 +77,9 @@ class Config:
     zones_allowed: tuple[int, ...] = (3, 4, 6, 10)  # zone codes the robot may drive on, as the costmap and planner
     goal_snap_radius: float = 5.0  # m, a goal in a forbidden zone moves to the nearest allowed cell within this
     zone_step_margin: float = 0.025  # m around the robot's (unpadded) footprint for the step's tracking error
+    # m: a step from a pose on forbidden cells may also touch the forbidden cells this close around it (the planner's
+    # start escape, start_escape.band)
+    zone_escape_band: float = 0.1
 
     def __post_init__(self):
         if not self.step_size > 0.0:
@@ -87,8 +90,8 @@ class Config:
             raise ValueError('max_replan_failures and max_step_failures must be >= 1')
         if self.max_speed < 0.0 or not self.accel > 0.0 or not self.decel > 0.0:
             raise ValueError('max_speed must be >= 0, accel and decel > 0')
-        if self.goal_snap_radius < 0.0 or self.zone_step_margin < 0.0:
-            raise ValueError('goal_snap_radius and zone_step_margin must be >= 0')
+        if self.goal_snap_radius < 0.0 or self.zone_step_margin < 0.0 or self.zone_escape_band < 0.0:
+            raise ValueError('goal_snap_radius, zone_step_margin and zone_escape_band must be >= 0')
 
 
 @dataclass(frozen=True)
@@ -658,7 +661,8 @@ class GridStepLoop:
         """The first forbidden zone cell the robot would touch while it drives ``step``, on the fine window."""
         if not self.config.zones_enabled:
             return None
-        return step_conflict(self._zones.fine, step.poses, self._step_box, self._allowed)
+        return step_conflict(self._zones.fine, step.poses, self._step_box, self._allowed,
+                             escape_band=self.config.zone_escape_band)
 
     def _reject_step(self, conflict: StepConflict):
         """A step that would leave the allowed zones is not driven: replan from HALT (the next plan counts as a
