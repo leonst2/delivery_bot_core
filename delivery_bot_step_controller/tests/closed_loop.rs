@@ -312,6 +312,7 @@ fn cancel_and_lost_inputs_stop_the_robot() {
     assert!(log.commands[30..].iter().all(|c| c.speed == 0.0));
     assert!(bike.speed.abs() < params.stopped_speed);
 
+    // Lost for good: brake without speeding up, then abort after input_loss_timeout.
     let mut bike = Bicycle::new(Pose2::default(), &params);
     let log = run_step(&params, &mut bike, &poses, 0.0, |cycle, _, input, _| {
         if cycle >= 30 {
@@ -319,7 +320,51 @@ fn cancel_and_lost_inputs_stop_the_robot() {
         }
     });
     assert_eq!(log.outcome, Outcome::TrackingLost);
-    assert!(log.commands[30..].iter().all(|c| c.speed == 0.0));
+    assert!(log.commands[29].speed > 0.0);
+    assert!(log.commands[29..]
+        .windows(2)
+        .all(|w| w[1].speed.abs() <= w[0].speed.abs()));
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let grace = (params.input_loss_timeout / DT).ceil() as usize;
+    assert!(log.commands[30 + grace..].iter().all(|c| c.speed == 0.0));
+}
+
+#[test]
+fn short_input_gaps_drive_on() {
+    // The simulation's /clock runs ahead of the transforms in bursts, so single cycles see a stale pose or odometry
+    // (the east-to-west run in Augsburg failed three steps in a row on them). Gaps up to input_loss_timeout brake
+    // but don't end the step.
+    let params = Params::default();
+    let path = Path::new(Pose2::default(), vec![straight(1.0)]);
+    let poses = sample(&path, 0.0, STEP);
+    let gap = |cycle: usize| {
+        (2..6).contains(&cycle) || (20..30).contains(&cycle) || (60..70).contains(&cycle)
+    };
+    let mut bike = Bicycle::new(Pose2::default(), &params);
+    let log = run_step(&params, &mut bike, &poses, 0.0, |cycle, _, input, _| {
+        if gap(cycle) {
+            if cycle % 2 == 0 {
+                input.pose = None;
+            } else {
+                input.speed = None;
+                input.odom_pose = None;
+            }
+        }
+    });
+    assert_eq!(log.outcome, Outcome::Succeeded);
+    assert!((log.progress - log.target).abs() <= params.distance_tolerance);
+    for (cycle, pair) in log.commands.windows(2).enumerate() {
+        if gap(cycle + 1) {
+            assert!(
+                pair[1].speed.abs() <= pair[0].speed.abs(),
+                "sped up blind at cycle {}",
+                cycle + 1
+            );
+            assert_eq!(pair[1].steering_angle, pair[0].steering_angle);
+        }
+    }
+    assert!(log.commands[29].speed.abs() < log.commands[19].speed.abs());
+    assert_eq!(log.commands.last().unwrap().speed, 0.0);
 }
 
 #[test]

@@ -194,6 +194,7 @@ fn declare_params(node: &Node) -> Result<Params> {
         presteer_tolerance: f("presteer_tolerance", d.presteer_tolerance)?,
         max_cross_track_error: f("max_cross_track_error", d.max_cross_track_error)?,
         stale_timeout: f("stale_timeout", d.stale_timeout)?,
+        input_loss_timeout: f("input_loss_timeout", d.input_loss_timeout)?,
         timeout_factor: f("timeout_factor", d.timeout_factor)?,
         timeout_extra: f("timeout_extra", d.timeout_extra)?,
         stop_timeout: f("stop_timeout", d.stop_timeout)?,

@@ -37,8 +37,12 @@ pub struct Params {
     pub presteer_tolerance: f64,
     /// Larger cross-track error aborts the step.
     pub max_cross_track_error: f64,
-    /// Pose or odometry older than this counts as lost, s (checked by the node).
+    /// Pose or odometry older than this counts as missing, s (checked by the node).
     pub stale_timeout: f64,
+    /// Missing pose or odometry for longer than this aborts the step (tracking lost), s. Shorter gaps brake along
+    /// `max_decel` and drive on when the inputs are back: the simulation delivers `/clock` in bursts ahead of the
+    /// transforms, so single stale cycles are normal there.
+    pub input_loss_timeout: f64,
     /// Step timeout = timeout_factor × nominal duration + timeout_extra.
     pub timeout_factor: f64,
     /// s.
@@ -68,6 +72,7 @@ impl Default for Params {
             presteer_tolerance: 0.01,
             max_cross_track_error: 0.3,
             stale_timeout: 0.2,
+            input_loss_timeout: 0.5,
             timeout_factor: 2.0,
             timeout_extra: 2.0,
             stop_timeout: 2.0,
@@ -100,6 +105,7 @@ impl Params {
             ("presteer_tolerance", self.presteer_tolerance),
             ("max_cross_track_error", self.max_cross_track_error),
             ("stale_timeout", self.stale_timeout),
+            ("input_loss_timeout", self.input_loss_timeout),
             ("timeout_factor", self.timeout_factor),
             ("stop_timeout", self.stop_timeout),
         ];
