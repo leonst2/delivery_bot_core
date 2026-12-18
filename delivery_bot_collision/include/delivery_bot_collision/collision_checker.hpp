@@ -41,6 +41,15 @@ struct SweepSample
   int level{0};
 };
 
+/// What a footprint collides with (CollisionChecker::contacts).
+struct Contacts
+{
+  std::vector<CellIndex> cells;  // obstacle cells it overlaps, row by row from the bottom, then by column
+  bool outside{false};           // it reaches outside the map, which counts as an obstacle
+
+  [[nodiscard]] bool empty() const { return cells.empty() && !outside; }
+};
+
 struct CheckerParams
 {
   OccupancyRule rule;
@@ -65,6 +74,11 @@ public:
   [[nodiscard]] bool in_collision(const delivery_bot_geometry::Pose2 & pose) const;
   /// The same answer without the fast path (reference and tests).
   [[nodiscard]] bool in_collision_exact(const delivery_bot_geometry::Pose2 & pose) const;
+
+  /// Everything the footprint at `pose`, padded by `grow` (m, >= 0), collides with; with grow 0 empty exactly when
+  /// in_collision(pose) is false. For diagnosis and start escapes: slower than in_collision, which stops at the first
+  /// obstacle.
+  [[nodiscard]] Contacts contacts(const delivery_bot_geometry::Pose2 & pose, double grow = 0.0) const;
 
   /// A lower bound (m, >= 0) of the distance between the footprint at `pose` and the nearest obstacle (or the map
   /// border when unknown is lethal), from the circle cover and the distance field. 0 if it may be in collision.

@@ -88,6 +88,44 @@ bool overlaps(const WorldPolygon & w, double x0, double y0, double x1, double y1
   return true;
 }
 
+// A convex polygon leaves the (convex) map rectangle iff one of its vertices does.
+bool leaves_map(const WorldPolygon & w, const Grid & grid)
+{
+  for (std::size_t i = 0; i < w.count; ++i) {
+    if (!grid.contains_world(w.vx[i], w.vy[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Calls visit(cell) for each obstacle cell the polygon overlaps, row by row from the bottom, then by column, until
+// visit returns true; returns whether one did.
+template <typename Visit>
+bool visit_overlaps(const WorldPolygon & w, const Grid & grid, const OccupancyRule & rule, Visit visit)
+{
+  const double res = grid.resolution();
+  const CellIndex lo = grid.world_to_cell(w.min_x, w.min_y);
+  const CellIndex hi = grid.world_to_cell(w.max_x, w.max_y);
+  const int x0 = std::max(lo.x, 0);
+  const int y0 = std::max(lo.y, 0);
+  const int x1 = std::min(hi.x, grid.width() - 1);
+  const int y1 = std::min(hi.y, grid.height() - 1);
+  for (int y = y0; y <= y1; ++y) {
+    const double cy0 = grid.origin_y() + y * res;
+    for (int x = x0; x <= x1; ++x) {
+      if (!rule.is_obstacle(grid.at(x, y))) {
+        continue;
+      }
+      const double cx0 = grid.origin_x() + x * res;
+      if (overlaps(w, cx0, cy0, cx0 + res, cy0 + res) && visit(CellIndex{x, y})) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 CollisionChecker::CollisionChecker(Grid grid, Footprint footprint, CheckerParams params)
@@ -138,34 +176,28 @@ bool CollisionChecker::fast_free(const Shape & shape, const dbg::Pose2 & pose) c
 bool CollisionChecker::exact(const Footprint & polygon, const dbg::Pose2 & pose) const
 {
   const WorldPolygon w = place(polygon, pose);
-  if (params_.rule.outside_is_obstacle()) {
-    // A convex polygon leaves the (convex) map rectangle iff one of its vertices does.
-    for (std::size_t i = 0; i < w.count; ++i) {
-      if (!grid_.contains_world(w.vx[i], w.vy[i])) {
-        return true;
-      }
-    }
+  if (params_.rule.outside_is_obstacle() && leaves_map(w, grid_)) {
+    return true;
   }
-  const double res = grid_.resolution();
-  const CellIndex lo = grid_.world_to_cell(w.min_x, w.min_y);
-  const CellIndex hi = grid_.world_to_cell(w.max_x, w.max_y);
-  const int x0 = std::max(lo.x, 0);
-  const int y0 = std::max(lo.y, 0);
-  const int x1 = std::min(hi.x, grid_.width() - 1);
-  const int y1 = std::min(hi.y, grid_.height() - 1);
-  for (int y = y0; y <= y1; ++y) {
-    const double cy0 = grid_.origin_y() + y * res;
-    for (int x = x0; x <= x1; ++x) {
-      if (!params_.rule.is_obstacle(grid_.at(x, y))) {
-        continue;
-      }
-      const double cx0 = grid_.origin_x() + x * res;
-      if (overlaps(w, cx0, cy0, cx0 + res, cy0 + res)) {
-        return true;
-      }
+  return visit_overlaps(w, grid_, params_.rule, [](const CellIndex &) { return true; });
+}
+
+Contacts CollisionChecker::contacts(const dbg::Pose2 & pose, double grow) const
+{
+  Contacts out;
+  if (!(grow > 0.0)) {
+    if (fast_free(body_, pose)) {
+      return out;
     }
+    grow = 0.0;
   }
-  return false;
+  const WorldPolygon w = place(grow > 0.0 ? body_.polygon.padded(grow) : body_.polygon, pose);
+  out.outside = params_.rule.outside_is_obstacle() && leaves_map(w, grid_);
+  visit_overlaps(w, grid_, params_.rule, [&out](const CellIndex & cell) {
+    out.cells.push_back(cell);
+    return false;
+  });
+  return out;
 }
 
 double CollisionChecker::clearance_lower_bound(const dbg::Pose2 & pose) const
