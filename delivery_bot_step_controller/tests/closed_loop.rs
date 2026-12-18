@@ -252,6 +252,33 @@ fn presteers_before_moving() {
 }
 
 #[test]
+fn a_gap_while_presteering_holds_still() {
+    let params = Params::default();
+    let path = Path::new(Pose2::default(), vec![Segment::left(1.0, 1.25)]);
+    let mut bike = Bicycle::new(Pose2::default(), &params);
+    bike.steering = -params.max_steering_angle();
+    let log = run_step(
+        &params,
+        &mut bike,
+        &sample(&path, 0.0, 0.5),
+        -params.max_steering_angle(),
+        |cycle, _, input, _| {
+            if (1..11).contains(&cycle) {
+                input.pose = None;
+            }
+        },
+    );
+    assert_eq!(log.outcome, Outcome::Succeeded);
+    assert!(log.commands[1..11]
+        .iter()
+        .all(|c| c.speed == 0.0 && c.steering_angle == log.commands[0].steering_angle));
+    // The 10 blind cycles plus about 5 to finish turning the steering, all at zero speed.
+    let waiting = log.commands.iter().take_while(|c| c.speed == 0.0).count();
+    assert!((15..=17).contains(&waiting), "{waiting}");
+    assert!((log.travelled - log.target).abs() <= params.distance_tolerance);
+}
+
+#[test]
 fn aborts_when_pushed_off_the_path() {
     let params = Params::default();
     let path = Path::new(Pose2::default(), vec![straight(1.0)]);
@@ -353,6 +380,7 @@ fn short_input_gaps_drive_on() {
     });
     assert_eq!(log.outcome, Outcome::Succeeded);
     assert!((log.progress - log.target).abs() <= params.distance_tolerance);
+    assert!((log.travelled - log.target).abs() <= params.distance_tolerance);
     for (cycle, pair) in log.commands.windows(2).enumerate() {
         if gap(cycle + 1) {
             assert!(

@@ -164,5 +164,10 @@ mod tests {
             ..Params::default()
         };
         assert!(p.validate().unwrap_err().contains("stop_lead"));
+        let p = Params {
+            input_loss_timeout: 0.0,
+            ..Params::default()
+        };
+        assert!(p.validate().unwrap_err().contains("input_loss_timeout"));
     }
 }
