@@ -28,6 +28,13 @@ The algorithms are a ROS-free library (`src/lib.rs`), so `cargo test` covers the
 The optional clouds are buffered and processed in stamp order before the next LiDAR cloud, so the order in which
 callbacks run never changes the output.
 
+The callbacks only store messages; a worker thread does the processing (the map conversion too). rclrs takes every
+message off its DDS queue at once and queues the callbacks without a bound, so the `keep_last` depths limit nothing: a
+cycle slower than the LiDAR would make `/tracked_obstacles` fall ever further behind and the costmap's update
+barrier time out. Now only the newest LiDAR cloud waits. When the worker falls behind, the older clouds are skipped and
+the heartbeat warns (`skipped N /perception/points`), so the output lags by at most one cycle. The optional clouds
+are still all used, up to 64 and within 1 s of the LiDAR cloud.
+
 ## Algorithm
 
 1. **Points to map.** Look up the cloud frame's pose in `map` at the cloud's stamp (interpolated, up to 0.2 s past

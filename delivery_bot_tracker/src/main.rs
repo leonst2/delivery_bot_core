@@ -3,9 +3,10 @@
 //! The rclrs node around the `delivery_bot_tracker` library: it turns messages into library calls and tracks into
 //! `/tracked_obstacles`. `/perception/points` drives the perception cycles. `/stereo/points` and
 //! `/perception/side_points` are optional; they are buffered and processed in stamp order before the next LiDAR
-//! cloud, so the order in which callbacks run never changes the result.
+//! cloud, so the order in which callbacks run never changes the result. The callbacks only store messages in an
+//! inbox; a worker thread does the processing, so a slow cycle skips LiDAR clouds instead of queueing them.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
@@ -113,6 +114,104 @@ fn insert_transforms(tf: &mut TfBuffer, msg: &TFMessage, is_static: bool) {
     }
 }
 
+/// A cloud as the worker gets it: its stamp, the pose of its frame in `map` at that stamp (or why there is none),
+/// and the message.
+struct Located {
+    source: Source,
+    stamp: i64,
+    pose: Result<Pose2, String>,
+    msg: PointCloud2,
+}
+
+/// Everything the worker takes from the inbox at once.
+struct Batch {
+    map: Option<OccupancyGrid>,
+    optional: Vec<Located>,
+    lidar: Option<Located>,
+    /// LiDAR clouds replaced by a newer one before the worker got to them.
+    skipped: u64,
+}
+
+/// What the callbacks hand to the worker thread. They only store messages, so a slow perception cycle never backs up
+/// the executor: rclrs takes every message off its DDS queue at once and queues the callback in an unbounded task
+/// queue, so the subscriptions' `keep_last` depths bound nothing and a cycle slower than the LiDAR rate would make
+/// `/tracked_obstacles` fall ever further behind. Here only the newest LiDAR cloud waits; an older one that the worker
+/// didn't get to is skipped (and reported), as a `keep_last(1)` queue would do.
+struct Inbox {
+    tf: TfBuffer,
+    map: Option<OccupancyGrid>,
+    optional: Vec<(Source, PointCloud2)>,
+    lidar: Option<PointCloud2>,
+    skipped: u64,
+}
+
+impl Inbox {
+    fn new() -> Self {
+        Self {
+            tf: TfBuffer::new(TF_HISTORY.as_nanos() as i64, TF_TOLERANCE.as_nanos() as i64),
+            map: None,
+            optional: Vec::new(),
+            lidar: None,
+            skipped: 0,
+        }
+    }
+
+    fn push_lidar(&mut self, msg: PointCloud2) {
+        if self.lidar.replace(msg).is_some() {
+            self.skipped += 1;
+        }
+    }
+
+    fn push_optional(&mut self, source: Source, msg: PointCloud2) {
+        self.optional.push((source, msg));
+        if self.optional.len() > MAX_PENDING {
+            let oldest = (0..self.optional.len())
+                .min_by_key(|&i| {
+                    (
+                        stamp_ns(&self.optional[i].1.header.stamp),
+                        self.optional[i].0,
+                        i,
+                    )
+                })
+                .unwrap_or(0);
+            self.optional.remove(oldest);
+        }
+    }
+
+    /// A new map or LiDAR cloud is waiting (optional clouds alone wait for the next LiDAR cloud).
+    fn has_work(&self) -> bool {
+        self.map.is_some() || self.lidar.is_some()
+    }
+
+    fn locate(&self, source: Source, msg: PointCloud2, map_frame: &str) -> Located {
+        let stamp = stamp_ns(&msg.header.stamp);
+        Located {
+            source,
+            stamp,
+            pose: self.tf.lookup(map_frame, &msg.header.frame_id, stamp),
+            msg,
+        }
+    }
+
+    /// Takes everything waiting, with the clouds' poses looked up in the TF received so far.
+    fn take(&mut self, map_frame: &str) -> Batch {
+        let optional = std::mem::take(&mut self.optional)
+            .into_iter()
+            .map(|(source, msg)| self.locate(source, msg, map_frame))
+            .collect();
+        let lidar = self
+            .lidar
+            .take()
+            .map(|msg| self.locate(Source::Lidar, msg, map_frame));
+        Batch {
+            map: self.map.take(),
+            optional,
+            lidar,
+            skipped: std::mem::take(&mut self.skipped),
+        }
+    }
+}
+
 /// An optional-source cloud waiting for the next LiDAR cloud, already paired with its frame's pose at its stamp.
 struct Pending {
     stamp: i64,
@@ -121,45 +220,82 @@ struct Pending {
     points: Vec<[f64; 3]>,
 }
 
-struct State {
-    pipeline: Pipeline,
-    tf: TfBuffer,
-    map_frame: String,
-    pending: Vec<Pending>,
+/// What the heartbeat reports, copied from the worker after each batch.
+#[derive(Clone, Default)]
+struct Health {
     cycles: u64,
     tracks: usize,
+    has_map: bool,
     last_problem: Option<(Instant, String)>,
 }
 
+impl Health {
+    fn heartbeat(&self, worker_alive: bool) -> (u8, String) {
+        if !worker_alive {
+            return (Heartbeat::ERROR, "the processing thread stopped".into());
+        }
+        if let Some((when, what)) = &self.last_problem {
+            if when.elapsed() < WARN_HOLD {
+                return (Heartbeat::WARN, what.clone());
+            }
+        }
+        // No input is not a fault: the stack runs without sensors in CI and before the simulation starts.
+        let detail = if self.cycles == 0 {
+            "waiting for /perception/points".to_owned()
+        } else if !self.has_map {
+            format!(
+                "{} tracks, no /map yet (nothing is filtered as static)",
+                self.tracks
+            )
+        } else {
+            format!("{} tracks", self.tracks)
+        };
+        (Heartbeat::OK, detail)
+    }
+}
+
+/// The worker's state: the pipeline and the optional clouds waiting for their LiDAR cloud.
+struct State {
+    pipeline: Pipeline,
+    margin: f64,
+    pending: Vec<Pending>,
+    health: Health,
+}
+
 impl State {
-    fn new(params: Params, map_frame: &str) -> Self {
+    fn new(params: Params) -> Self {
         Self {
+            margin: params.static_margin,
             pipeline: Pipeline::new(params),
-            tf: TfBuffer::new(TF_HISTORY.as_nanos() as i64, TF_TOLERANCE.as_nanos() as i64),
-            map_frame: map_frame.to_owned(),
             pending: Vec::new(),
-            cycles: 0,
-            tracks: 0,
-            last_problem: None,
+            health: Health::default(),
         }
     }
 
     fn problem(&mut self, what: String) {
-        self.last_problem = Some((Instant::now(), what));
+        self.health.last_problem = Some((Instant::now(), what));
     }
 
-    /// The cloud's stamp, the pose of its frame in `map` at that stamp, and its points.
-    fn prepare(&mut self, msg: &PointCloud2, topic: &str) -> Option<(i64, Pose2, Vec<[f64; 3]>)> {
-        let stamp = stamp_ns(&msg.header.stamp);
-        let pose = match self.tf.lookup(&self.map_frame, &msg.header.frame_id, stamp) {
-            Ok(pose) => pose,
+    fn topic(source: Source) -> &'static str {
+        match source {
+            Source::Lidar => "/perception/points",
+            Source::Stereo => "/stereo/points",
+            Source::Side => "/perception/side_points",
+        }
+    }
+
+    /// The cloud's pose and points, or None (and a warning) when either is missing.
+    fn prepare(&mut self, cloud: &Located) -> Option<(Pose2, Vec<[f64; 3]>)> {
+        let topic = Self::topic(cloud.source);
+        let pose = match &cloud.pose {
+            Ok(pose) => *pose,
             Err(err) => {
                 self.problem(format!("dropped {topic}: {err}"));
                 return None;
             }
         };
-        match points_of(msg) {
-            Ok(points) => Some((stamp, pose, points)),
+        match points_of(&cloud.msg) {
+            Ok(points) => Some((pose, points)),
             Err(err) => {
                 self.problem(format!("dropped {topic}: {err}"));
                 None
@@ -167,13 +303,21 @@ impl State {
         }
     }
 
-    fn on_optional(&mut self, msg: &PointCloud2, source: Source, topic: &str) {
-        let Some((stamp, pose, points)) = self.prepare(msg, topic) else {
+    fn on_map(&mut self, msg: &OccupancyGrid) {
+        match static_map_of(msg, self.margin) {
+            Ok(map) => self.pipeline.set_map(map),
+            Err(err) => self.problem(format!("ignored /map: {err}")),
+        }
+        self.health.has_map = self.pipeline.has_map();
+    }
+
+    fn on_optional(&mut self, cloud: &Located) {
+        let Some((pose, points)) = self.prepare(cloud) else {
             return;
         };
         self.pending.push(Pending {
-            stamp,
-            source,
+            stamp: cloud.stamp,
+            source: cloud.source,
             pose,
             points,
         });
@@ -185,8 +329,9 @@ impl State {
 
     /// Processes the buffered optional clouds up to the LiDAR stamp, then the LiDAR cloud. Returns the stamp and
     /// the tracks to publish.
-    fn on_lidar(&mut self, msg: &PointCloud2) -> Option<(i64, Vec<TrackOutput>)> {
-        let (stamp, pose, points) = self.prepare(msg, "/perception/points")?;
+    fn on_lidar(&mut self, cloud: &Located) -> Option<(i64, Vec<TrackOutput>)> {
+        let (pose, points) = self.prepare(cloud)?;
+        let stamp = cloud.stamp;
         // Far in the future means from before a clock reset (/sim/reset); far in the past is useless.
         self.pending
             .retain(|p| (p.stamp - stamp).abs() <= MAX_PENDING_AGE_NS);
@@ -199,37 +344,57 @@ impl State {
             self.problem("dropped /perception/points: older than the last update".into());
             return None;
         }
-        self.cycles += 1;
+        self.health.cycles += 1;
         let outputs = self.pipeline.outputs();
-        self.tracks = outputs.len();
+        self.health.tracks = outputs.len();
         Some((stamp, outputs))
     }
 
-    fn heartbeat(&self) -> (u8, String) {
-        if let Some((when, what)) = &self.last_problem {
-            if when.elapsed() < WARN_HOLD {
-                return (Heartbeat::WARN, what.clone());
-            }
+    /// One worker iteration: the new map, the optional clouds, then the newest LiDAR cloud.
+    fn apply(&mut self, batch: Batch) -> Option<(i64, Vec<TrackOutput>)> {
+        if let Some(map) = &batch.map {
+            self.on_map(map);
         }
-        // No input is not a fault: the stack runs without sensors in CI and before the simulation starts.
-        let detail = if self.cycles == 0 {
-            "waiting for /perception/points".to_owned()
-        } else if !self.pipeline.has_map() {
-            format!(
-                "{} tracks, no /map yet (nothing is filtered as static)",
-                self.tracks
-            )
-        } else {
-            format!("{} tracks", self.tracks)
-        };
-        (Heartbeat::OK, detail)
+        for cloud in &batch.optional {
+            self.on_optional(cloud);
+        }
+        if batch.skipped > 0 {
+            self.problem(format!(
+                "skipped {} /perception/points: processing is slower than the LiDAR",
+                batch.skipped
+            ));
+        }
+        batch.lidar.as_ref().and_then(|cloud| self.on_lidar(cloud))
     }
 }
 
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The worker thread: waits for a LiDAR cloud or a map, takes everything waiting, processes it outside the lock.
+fn work(
+    inbox: &(Mutex<Inbox>, Condvar),
+    health: &Mutex<Health>,
+    mut state: State,
+    map_frame: &str,
+    mut publish: impl FnMut(i64, Vec<TrackOutput>),
+) {
+    loop {
+        let batch = {
+            let mut guard = inbox
+                .1
+                .wait_while(lock(&inbox.0), |inbox| !inbox.has_work())
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.take(map_frame)
+        };
+        if let Some((stamp, tracks)) = state.apply(batch) {
+            publish(stamp, tracks);
+        }
+        *lock(health) = state.health.clone();
+    }
 }
 
 fn declare_params(node: &Node) -> Result<Params> {
@@ -308,75 +473,80 @@ fn main() -> Result<()> {
         .default(Arc::from("map"))
         .mandatory()?
         .get();
-    let margin = params.static_margin;
-    let state = Arc::new(Mutex::new(State::new(params, &map_frame)));
+    let inbox = Arc::new((Mutex::new(Inbox::new()), Condvar::new()));
+    let health = Arc::new(Mutex::new(Health::default()));
 
     let publisher = node
         .create_publisher::<TrackedObstacleArray>("/tracked_obstacles".keep_last(10).reliable())?;
 
-    let s = Arc::clone(&state);
+    let i = Arc::clone(&inbox);
     let _map = node.create_subscription::<OccupancyGrid, _>(
         "/map".keep_last(1).reliable().transient_local(),
         move |msg: OccupancyGrid| {
-            let mut state = lock(&s);
-            match static_map_of(&msg, margin) {
-                Ok(map) => state.pipeline.set_map(map),
-                Err(err) => state.problem(format!("ignored /map: {err}")),
-            }
+            lock(&i.0).map = Some(msg);
+            i.1.notify_one();
         },
     )?;
 
-    let s = Arc::clone(&state);
+    let i = Arc::clone(&inbox);
     let _tf = node
         .create_subscription::<TFMessage, _>("/tf".keep_last(100), move |msg: TFMessage| {
-            insert_transforms(&mut lock(&s).tf, &msg, false)
+            insert_transforms(&mut lock(&i.0).tf, &msg, false)
         })?;
-    let s = Arc::clone(&state);
+    let i = Arc::clone(&inbox);
     let _tf_static = node.create_subscription::<TFMessage, _>(
         "/tf_static".keep_last(100).reliable().transient_local(),
-        move |msg: TFMessage| insert_transforms(&mut lock(&s).tf, &msg, true),
+        move |msg: TFMessage| insert_transforms(&mut lock(&i.0).tf, &msg, true),
     )?;
 
-    let s = Arc::clone(&state);
+    let i = Arc::clone(&inbox);
     let _stereo = node.create_subscription::<PointCloud2, _>(
         "/stereo/points".sensor_data_qos().keep_last(5),
-        move |msg: PointCloud2| lock(&s).on_optional(&msg, Source::Stereo, "/stereo/points"),
+        move |msg: PointCloud2| lock(&i.0).push_optional(Source::Stereo, msg),
     )?;
-    let s = Arc::clone(&state);
+    let i = Arc::clone(&inbox);
     let _side = node.create_subscription::<PointCloud2, _>(
         "/perception/side_points".sensor_data_qos().keep_last(5),
-        move |msg: PointCloud2| lock(&s).on_optional(&msg, Source::Side, "/perception/side_points"),
+        move |msg: PointCloud2| lock(&i.0).push_optional(Source::Side, msg),
     )?;
-
-    let s = Arc::clone(&state);
-    let frame_id = map_frame.to_string();
+    let i = Arc::clone(&inbox);
     let _lidar = node.create_subscription::<PointCloud2, _>(
         "/perception/points".sensor_data_qos().keep_last(5),
         move |msg: PointCloud2| {
-            let result = lock(&s).on_lidar(&msg);
-            let Some((stamp, tracks)) = result else {
-                return;
-            };
-            let mut out = TrackedObstacleArray {
-                obstacles: tracks.iter().map(obstacle_msg).collect(),
-                ..Default::default()
-            };
-            out.header.stamp = to_stamp(stamp);
-            out.header.frame_id = frame_id.clone();
-            if let Err(err) = publisher.publish(&out) {
-                eprintln!("failed to publish /tracked_obstacles: {err}");
-            }
+            lock(&i.0).push_lidar(msg);
+            i.1.notify_one();
         },
     )?;
 
+    let worker = {
+        let (inbox, health) = (Arc::clone(&inbox), Arc::clone(&health));
+        let frame_id = map_frame.to_string();
+        std::thread::Builder::new()
+            .name("tracker_worker".into())
+            .spawn(move || {
+                let publish = |stamp: i64, tracks: Vec<TrackOutput>| {
+                    let mut out = TrackedObstacleArray {
+                        obstacles: tracks.iter().map(obstacle_msg).collect(),
+                        ..Default::default()
+                    };
+                    out.header.stamp = to_stamp(stamp);
+                    out.header.frame_id = frame_id.clone();
+                    if let Err(err) = publisher.publish(&out) {
+                        eprintln!("failed to publish /tracked_obstacles: {err}");
+                    }
+                };
+                work(&inbox, &health, State::new(params), &frame_id, publish);
+            })?
+    };
+
     let heartbeat_publisher = node.create_publisher::<Heartbeat>("/heartbeat")?;
     let heartbeat_node = node.clone();
-    let s = Arc::clone(&state);
+    let h = Arc::clone(&health);
     // Steady clock on purpose: with use_sim_time, a node-clock timer stops without /clock.
     let _timer = node.create_timer_repeating(
         Duration::from_secs_f64(heartbeat_period).steady_time(),
         move || {
-            let (status, detail) = lock(&s).heartbeat();
+            let (status, detail) = lock(&h).heartbeat(!worker.is_finished());
             let mut msg = Heartbeat {
                 node: heartbeat_node.name(),
                 status,
@@ -432,8 +602,33 @@ mod tests {
         msg
     }
 
-    fn state() -> State {
-        State::new(Params::default(), "map")
+    /// The node without ROS: callbacks fill `inbox`, `run` is one worker iteration.
+    struct Node {
+        inbox: Inbox,
+        state: State,
+    }
+
+    impl Node {
+        fn new() -> Self {
+            Self {
+                inbox: Inbox::new(),
+                state: State::new(Params::default()),
+            }
+        }
+
+        fn run(&mut self) -> Option<(i64, Vec<TrackOutput>)> {
+            let batch = self.inbox.take("map");
+            self.state.apply(batch)
+        }
+
+        fn lidar(&mut self, msg: PointCloud2) -> Option<(i64, Vec<TrackOutput>)> {
+            self.inbox.push_lidar(msg);
+            self.run()
+        }
+
+        fn heartbeat(&self) -> u8 {
+            self.state.health.heartbeat(true).0
+        }
     }
 
     #[test]
@@ -445,27 +640,29 @@ mod tests {
 
     #[test]
     fn a_moving_cluster_becomes_a_track_in_map() {
-        let mut s = state();
-        assert_eq!(s.heartbeat().0, Heartbeat::OK);
+        let mut s = Node::new();
+        assert_eq!(s.heartbeat(), Heartbeat::OK);
         // Without TF the cloud is dropped and the heartbeat warns.
-        assert!(s
-            .on_lidar(&cloud("base_link", 0, &[[3.0, 0.0, 0.3]]))
-            .is_none());
-        assert_eq!(s.heartbeat().0, Heartbeat::WARN);
-        s.last_problem = None;
+        assert!(s.lidar(cloud("base_link", 0, &[[3.0, 0.0, 0.3]])).is_none());
+        assert_eq!(s.heartbeat(), Heartbeat::WARN);
+        s.state.health.last_problem = None;
         let mut last = None;
         for k in 0..10i64 {
             let stamp = 1_000_000_000 + k * 100_000_000;
             // Robot at map (10, 0) facing map +y, through map -> odom -> base_link.
-            s.tf.insert("map", "odom", stamp, Pose2::new(10.0, 0.0, 0.0), false);
+            s.inbox
+                .tf
+                .insert("map", "odom", stamp, Pose2::new(10.0, 0.0, 0.0), false);
             let facing_y = Pose2::new(0.0, 0.0, std::f64::consts::FRAC_PI_2);
-            s.tf.insert("odom", "base_link", stamp, facing_y, false);
+            s.inbox
+                .tf
+                .insert("odom", "base_link", stamp, facing_y, false);
             // The long side of a cyclist 4 m ahead, riding to the robot's right (base_link -y = map +x) at 3 m/s.
             let y = -(k as f32) * 0.3;
             let points: Vec<[f32; 3]> = (0..7)
                 .map(|i| [4.0, y - 0.9 + 0.3 * i as f32, 0.3])
                 .collect();
-            last = s.on_lidar(&cloud("base_link", stamp, &points));
+            last = s.lidar(cloud("base_link", stamp, &points));
         }
         let (stamp, tracks) = last.unwrap();
         assert_eq!(stamp, 1_900_000_000);
@@ -478,26 +675,98 @@ mod tests {
             "{:?}",
             msg.velocity
         );
-        assert_eq!(s.heartbeat().0, Heartbeat::OK);
+        assert_eq!(s.heartbeat(), Heartbeat::OK);
     }
 
     #[test]
     fn optional_clouds_wait_for_the_lidar_cloud() {
-        let mut s = state();
+        let mut s = Node::new();
         for k in 0..30i64 {
-            s.tf.insert("map", "base_link", k * 50_000_000, Pose2::IDENTITY, false);
+            s.inbox
+                .tf
+                .insert("map", "base_link", k * 50_000_000, Pose2::IDENTITY, false);
         }
         for stamp in [300_000_000, 200_000_000, 900_000_000] {
-            s.on_optional(
-                &cloud("base_link", stamp, &[[5.0, 1.0, 0.0]]),
-                Source::Side,
-                "side",
-            );
+            s.inbox
+                .push_optional(Source::Side, cloud("base_link", stamp, &[[5.0, 1.0, 0.0]]));
         }
-        assert_eq!(s.pending.len(), 3);
-        s.on_lidar(&cloud("base_link", 400_000_000, &[])).unwrap();
-        assert_eq!(s.pending.len(), 1);
-        assert_eq!(s.pending[0].stamp, 900_000_000);
+        // Optional clouds alone don't wake the worker.
+        assert!(!s.inbox.has_work());
+        s.lidar(cloud("base_link", 400_000_000, &[])).unwrap();
+        assert_eq!(s.state.pending.len(), 1);
+        assert_eq!(s.state.pending[0].stamp, 900_000_000);
+    }
+
+    #[test]
+    fn a_slow_worker_skips_to_the_newest_lidar_cloud() {
+        let mut s = Node::new();
+        for k in 0..30i64 {
+            s.inbox
+                .tf
+                .insert("map", "base_link", k * 50_000_000, Pose2::IDENTITY, false);
+        }
+        // Three LiDAR clouds and a stereo cloud arrive while the worker is busy.
+        for stamp in [100_000_000, 200_000_000, 300_000_000] {
+            s.inbox.push_lidar(cloud("base_link", stamp, &[]));
+        }
+        s.inbox
+            .push_optional(Source::Stereo, cloud("base_link", 150_000_000, &[]));
+        assert!(s.inbox.has_work());
+        // Only the newest one is processed, after the stereo cloud, and the skip is reported.
+        let (stamp, _) = s.run().unwrap();
+        assert_eq!(stamp, 300_000_000);
+        assert_eq!(s.state.health.cycles, 1);
+        assert_eq!(s.state.pipeline.last_stamp(), Some(300_000_000));
+        assert_eq!(s.heartbeat(), Heartbeat::WARN);
+        assert!(s
+            .state
+            .health
+            .heartbeat(true)
+            .1
+            .starts_with("skipped 2 /perception/points"));
+        assert!(!s.inbox.has_work());
+        // The next cloud is processed normally.
+        assert_eq!(
+            s.lidar(cloud("base_link", 400_000_000, &[])).unwrap().0,
+            400_000_000
+        );
+        assert_eq!(s.state.health.cycles, 2);
+    }
+
+    #[test]
+    fn the_inbox_keeps_the_newest_optional_clouds() {
+        let mut inbox = Inbox::new();
+        for k in (0..MAX_PENDING as i64 + 3).rev() {
+            inbox.push_optional(Source::Side, cloud("base_link", k * 10_000_000, &[]));
+        }
+        assert_eq!(inbox.optional.len(), MAX_PENDING);
+        let oldest = inbox
+            .optional
+            .iter()
+            .map(|(_, msg)| stamp_ns(&msg.header.stamp))
+            .min();
+        assert_eq!(oldest, Some(30_000_000));
+    }
+
+    #[test]
+    fn a_new_map_wakes_the_worker() {
+        let mut s = Node::new();
+        let mut msg = OccupancyGrid::default();
+        msg.info.width = 1;
+        msg.info.height = 1;
+        msg.info.resolution = 0.05;
+        msg.info.origin.orientation.w = 1.0;
+        msg.data = vec![100];
+        s.inbox.map = Some(msg);
+        assert!(s.inbox.has_work());
+        assert!(s.run().is_none());
+        assert!(s.state.pipeline.has_map() && s.state.health.has_map);
+        assert!(s.inbox.map.is_none());
+    }
+
+    #[test]
+    fn a_stopped_worker_is_an_error() {
+        assert_eq!(Health::default().heartbeat(false).0, Heartbeat::ERROR);
     }
 
     #[test]
