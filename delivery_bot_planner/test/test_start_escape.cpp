@@ -133,7 +133,7 @@ TEST(StartEscape, AStartOverAZoneBorderIsEscapedAndTheRobotLeavesTheZone)
 TEST(StartEscape, ExemptCellsStayBelowTheObstacleThreshold)
 {
   const Scene scene;
-  dbc::CheckerParams params;  // occupied_threshold 65
+  const dbc::CheckerParams params;  // occupied_threshold 65
   const dbc::CollisionChecker checker(scene.costs, dbc::FootprintParams{}.make(), params);
   const dbp::StartContact contact = dbp::classify_start(checker, kOverTheBorder, &scene.zones, kAllowed);
   ASSERT_TRUE(contact.escapable());

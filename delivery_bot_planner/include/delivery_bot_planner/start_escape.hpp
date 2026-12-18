@@ -56,8 +56,7 @@ struct StartContact
 
 /// One line for the log: how many cells of which kind, the first of each with its centre, cost and zone code.
 [[nodiscard]] std::string describe(
-  const StartContact & contact, const delivery_bot_collision::Grid & costs,
-  const delivery_bot_collision::Grid * zones);
+  const StartContact & contact, const delivery_bot_collision::Grid & costs, const delivery_bot_collision::Grid * zones);
 
 }  // namespace delivery_bot_planner
 

@@ -101,7 +101,7 @@ bool leaves_map(const WorldPolygon & w, const Grid & grid)
 
 // Calls visit(cell) for each obstacle cell the polygon overlaps, row by row from the bottom, then by column, until
 // visit returns true; returns whether one did.
-template <typename Visit>
+template<typename Visit>
 bool visit_overlaps(const WorldPolygon & w, const Grid & grid, const OccupancyRule & rule, Visit visit)
 {
   const double res = grid.resolution();
