@@ -4,7 +4,8 @@ The executive (delivery_bot_core#21) cuts the next ``step_size`` arc off the pla
 hands it to ``ExecuteStep``. While a step drives, :func:`continuation_poses` joins the next step to it
 (delivery_bot_core#68). It relies on how the planner resamples a path: the poses are spaced uniformly within each
 direction run, the yaw is the robot heading, and at a cusp (direction change) the pose appears twice, once as the end
-of one run and once as the start of the next.
+of one run and once as the start of the next. The pose also appears twice where the route guide (poses without
+kinematics) follows the kinematic part, so no step runs into it (delivery_bot_core#84).
 """
 
 from dataclasses import dataclass
