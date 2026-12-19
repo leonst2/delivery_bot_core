@@ -203,3 +203,121 @@ def test_no_continuation_when_the_plan_left_the_step():
     assert continuation_poses([], Pose2(0.0, 0.0, 0.0), 1, STEP) is None
     with pytest.raises(ValueError):
         continuation_poses(poses, Pose2(0.5, 0.0, 0.0), 1, 0.0)
+
+
+# ---- every step passes the step controller's reference check (delivery_bot_core#84) --------------------------------
+
+MAX_DEVIATION = 0.02  # m, as delivery_bot_step_controller/src/reference.rs
+
+
+def rebuild_error(poses: list[Pose2]) -> float:
+    """The step controller's reference check (``Reference::from_poses``) ported: every interval becomes the arc whose
+    chord it is and whose turn is the yaw change, the arcs are chained from the first pose, and the result is the
+    largest distance of a rebuilt pose to its pose. The controller refuses a step above MAX_DEVIATION."""
+    rebuilt, worst = poses[0], 0.0
+    for a, b in zip(poses, poses[1:], strict=False):
+        chord = math.hypot(b.x - a.x, b.y - a.y)
+        if chord < 1e-6:
+            continue
+        turn = math.remainder(b.yaw - a.yaw, 2.0 * math.pi)
+        mean = a.yaw + 0.5 * turn
+        direction = 1.0 if (b.x - a.x) * math.cos(mean) + (b.y - a.y) * math.sin(mean) >= 0.0 else -1.0
+        half = 0.5 * turn
+        sinc = 1.0 - half * half / 6.0 if abs(half) < 1e-4 else math.sin(half) / half
+        length = direction * chord / sinc
+        rebuilt = advance(rebuilt, turn / length, length)
+        worst = max(worst, math.hypot(rebuilt.x - b.x, rebuilt.y - b.y))
+    return worst
+
+
+# Spawn_East -> Goal_West on the Augsburg map (offline, common.yaml): the first plan's kinematic part ends at the
+# subgoal (110.36, -20.69) on the window edge, poses[14]; the route guide follows without kinematics (on the 2D route,
+# yaw = the route direction over 2 m). The step controller refused the steps across it in every CitySim run.
+AUGSBURG_SUBGOAL = 14
+AUGSBURG = [Pose2(*p) for p in [
+    (111.022347, -20.919351, 2.808401), (110.975119, -20.903005, 2.808401), (110.927891, -20.886660, 2.808401),
+    (110.880663, -20.870315, 2.808401), (110.833436, -20.853969, 2.808401), (110.786208, -20.837624, 2.808401),
+    (110.738980, -20.821279, 2.808401), (110.691752, -20.804933, 2.808401), (110.644524, -20.788588, 2.808401),
+    (110.597296, -20.772243, 2.808401), (110.550068, -20.755898, 2.808401), (110.502840, -20.739552, 2.808401),
+    (110.455612, -20.723207, 2.808401), (110.408340, -20.706993, 2.823312), (110.360573, -20.692307, 2.863293),
+    (110.310573, -20.692307, 2.863293), (110.260573, -20.692307, 2.863293), (110.210573, -20.692307, 2.863293),
+    (110.160573, -20.692307, 2.863293), (110.110573, -20.692307, 2.863293), (110.079323, -20.661057, 2.863293),
+    (110.048073, -20.629807, 2.863293), (110.016823, -20.598557, 2.863293), (109.985573, -20.567307, 2.863293),
+    (109.954323, -20.536057, 2.863293), (109.923073, -20.504807, 2.863293), (109.891823, -20.473557, 2.863293),
+    (109.860573, -20.442307, 2.863293),
+]]
+
+
+def with_route_marker(poses: list[Pose2], kinematic_end: int) -> list[Pose2]:
+    """The poses as the planner emits them since delivery_bot_core#84: the kinematic part's end pose repeated before
+    the route guide."""
+    return poses[:kinematic_end + 1] + poses[kinematic_end:]
+
+
+def executive_steps(plan: list[Pose2]):
+    """Every step the executive builds from a fresh plan: the first step (from HALT) and the joined next step for
+    running steps that end 0.05 .. 0.8 m along the plan (continuous driving)."""
+    steps = [segment_poses(plan, 0.0, STEP)]
+    s = arc_lengths(plan)
+    for k in range(1, len(plan)):
+        if s[k] > 0.8:
+            break
+        c = continuation_poses(plan, plan[k], 1, STEP)
+        if c is not None:
+            steps.append(c)
+    return [step for step in steps if step is not None]
+
+
+def plans_along(poses: list[Pose2]):
+    """The plans from every pose of a route the planner keeps (reused, delivery_bot_core#67): its suffixes."""
+    return [poses[i:] for i in range(len(poses) - 1)]
+
+
+def test_steps_into_the_route_guide_fail_the_reference_check():
+    # The regression of delivery_bot_core#84: without the marker the executive's step runs into the route guide, whose
+    # yaws don't match its motion (2.86 rad while it moves at pi, then 3/4 pi).
+    worst = max(rebuild_error(step.poses) for plan in plans_along(AUGSBURG) for step in executive_steps(plan))
+    assert worst > 0.05
+    step = segment_poses(AUGSBURG[AUGSBURG_SUBGOAL - 4:], 0.0, STEP)
+    assert rebuild_error(step.poses) > MAX_DEVIATION
+
+
+def test_no_step_leaves_the_kinematic_part():
+    poses = with_route_marker(AUGSBURG, AUGSBURG_SUBGOAL)
+    subgoal = AUGSBURG[AUGSBURG_SUBGOAL]
+    for plan in plans_along(poses[:AUGSBURG_SUBGOAL + 1]):
+        plan = plan + poses[AUGSBURG_SUBGOAL + 1:]
+        for step in executive_steps(plan):
+            assert rebuild_error(step.poses) <= MAX_DEVIATION
+            assert not set(step.poses) & set(AUGSBURG[AUGSBURG_SUBGOAL + 1:])  # no route guide pose
+    # A running step that ends at the subgoal has no next step: the robot stops there and plans again.
+    assert continuation_poses(poses[AUGSBURG_SUBGOAL - 5:], subgoal, 1, STEP) is None
+
+
+ROUTE_GUIDE = [(0.6, 0.0), (0.6, 0.3), (0.9, 0.3), (1.2, 0.55), (1.5, 0.55)]  # an 8-connected route, offsets in m
+
+
+@pytest.mark.parametrize('segments', [
+    [(0.0, 2.0)],
+    [(0.8, 1.2), (0.0, 0.4), (-0.8, 1.5)],
+    [(0.0, -0.6), (-0.8, -0.7), (0.8, 2.2)],  # reverse out, cusp, forward
+    [(0.8, 0.9), (0.0, 0.03), (-0.8, 0.9), (0.0, 0.5)],
+    [(0.0, 1.0), (0.8, -0.8), (0.0, 1.3)],  # ends reversing: the marker is the cusp too
+])
+def test_every_executive_step_passes_the_reference_check(segments):
+    """Property: on a planned path (kinematic part resampled as the planner does it, then the marker and a route guide
+    without kinematics), every step the executive builds from the plan from any of its poses passes the reference
+    check."""
+    kinematic = resampled(Pose2(1.0, -2.0, 0.4), segments)
+    end = kinematic[-1]
+    c, s = math.cos(end.yaw), math.sin(end.yaw)
+    route = [Pose2(end.x + c * dx - s * dy, end.y + s * dx + c * dy, end.yaw + 0.3) for dx, dy in ROUTE_GUIDE]
+    for plan in plans_along(kinematic):
+        plan = plan + [end] + route
+        for direction in (1, -1):
+            s_plan = arc_lengths(plan)
+            ends = [plan[k] for k in range(1, len(plan)) if s_plan[k] <= 0.8]
+            steps = [segment_poses(plan, 0.0, STEP)] + [continuation_poses(plan, e, direction, STEP) for e in ends]
+            for step in steps:
+                if step is not None:
+                    assert rebuild_error(step.poses) <= MAX_DEVIATION
