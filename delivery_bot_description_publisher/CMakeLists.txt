@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.8)
 project(delivery_bot_description_publisher)
 
+# Optimised by default: colcon passes no build type, and the node publishes the joint transforms on every
+# /joint_states message.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
