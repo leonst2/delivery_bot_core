@@ -98,6 +98,26 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   `route_guide.min_kinematic_ahead` of it is left ahead of the robot (at least `reuse.check_window` plus the farthest
   join, 10 m), so the check window and the join always lie on it. `route_guide.enabled: false` restores the
   whole-map Hybrid A* on the coarse overlay.
+- **Reroutes (delivery_bot_core#77):** the 2D route only knows the footprint clearance, so it can go through a
+  passage the 1.25 m turning radius can't drive (a tight bend, a jog at a side-street mouth). Then every subgoal
+  fails, and without a reroute every replan would take the same route until the executive gives up. When all
+  attempts end in no path, the route guide blocks a `route_guide.block_radius` disk of route cells around the first
+  route point past the farthest one a fine search came closest to (`PlanResult::closest`, the expanded node with the
+  smallest heuristic; nearest route point, first on a tie; for a search that expanded nothing because its heuristic
+  found no way, the first route point narrower than the heuristic's clearance on the fine map, else its subgoal; the
+  farthest over the attempts), computes the route again and retries, `route_guide.max_reroutes` times per plan, so a plan runs
+  up to `attempts` × (1 + `max_reroutes`) fine searches (9 by default) within its time limit. The radius is at least
+  the coarse cell diagonal (0.35 m at 0.25 m), below which a disk closes only a cell or two. No disk within the radius
+  of the start or the goal (it would close them off). The deadline and the cancel are checked before each reroute; a
+  plan stopped there keeps the disks its finished searches found, while a search that times out adds none.
+  The node keeps the disks per goal (equal within 1e-6, as the reuse check) and passes them to every later plan to
+  it, so replans don't go back to the passage. They accumulate over the plans to a goal, up to
+  `route_guide.max_blocked` (the oldest go first); a new goal (an accepted request) and a new coarse map or zone layer
+  clear them, and disks found on a coarse map that was replaced during the search are dropped. If the kept disks close
+  every route (the passages they closed are all that is left, or a disk outlived what blocked it), the plan runs once
+  more without them and the node drops them. The disks only change the 2D route: an in-window goal whose fine search
+  fails falls through to the route guide like any other and gets the same disks and reroutes; the reuse check and
+  in-window goals the fine search reaches are unchanged.
 - **Zones (delivery_bot_core#65):** routes stay on sidewalks and cross streets only at marked crosswalks. In the window
   the costmap has made the forbidden zones lethal already (`/costmap/global`). The coarse costs do the same with
   `/map/zones/coarse`: cells of a code outside `zones.allowed` (not 0, "no data") are lethal before the inflation, as
@@ -152,6 +172,9 @@ Hybrid-A* over (x, y, heading bin, driving direction):
 | `route_guide.enabled` | true | goals outside the window: 2D route on the coarse map, Hybrid A* only in the window (false: Hybrid A* on the coarse map) |
 | `route_guide.window_margin` | 10.0 m | the subgoal's distance to the window edge |
 | `route_guide.min_kinematic_ahead` | 20.0 m | a kept route needs this much kinematic path ahead of the robot (at least `reuse.check_window` + 5 m) |
+| `route_guide.max_reroutes` | 2 | every subgoal failed: route around the failing passage this many times per plan (0: never) |
+| `route_guide.block_radius` | 2.0 m | radius of the disk of route cells blocked around that passage (at least the coarse cell diagonal) |
+| `route_guide.max_blocked` | 8 | disks the node keeps per goal (the oldest go first) |
 | `zones.allowed` | `[3, 4, 6, 10]` | zone codes the robot may drive on (sidewalk, marked crosswalk, traffic island, bridge sidewalk); keep it equal to the costmap's `zones.allowed` |
 
 ## Tests and tuning
@@ -166,11 +189,16 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   and its fallbacks; the planar TF chain; and the benchmark below.
   The route guide (`test_route_guide.cpp`): 2D routes (exact ends, unreachable, middle of a costly corridor), route
   poses, a 2 m strip with a jog the robot can't pass 150 m away (the whole-map search fails after its 1 s, the route
-  guide plans in the window in a few thousand expansions, collision-free, deterministic), and a retried subgoal.
+  guide plans in the window in a few thousand expansions, collision-free, deterministic), a retried subgoal, and the
+  reroutes: two corridors where the shorter has a bend tighter than the turning radius (every subgoal on it fails, the
+  reroute goes through the other; the kept disk routes there at once; deterministic), no reroute when the first route
+  works, the end after `max_reroutes`, no disk next to the start or after a timeout, kept disks that close every
+  route dropped, blocked disks in `route_2d` (the start's cell stays open), the per-goal disks (a new goal or coarse
+  map clears them, at most `max_blocked`), and `PlanResult::closest`.
 - `test_planner_node`: the node in-process (no map, plan and `/plan` with uniform spacing and the metrics, start from
   TF, wrong goal frame, a goal outside the window with the route guide (to the goal, `length` with the route, a kept
   route dropped near the end of its kinematic part), a coarse route blocked by a street (`ERROR_NO_PATH`) and through a
-  crosswalk).
+  crosswalk, the route guide's blocked passages (kept for the goal, cleared by a new coarse map)).
 - `test_steps` (pytest): `segment` on straight, S-curve and U-turn paths: exact step lengths, shorter last piece of a
   run, never across a cusp, reverse direction, start mid-path and on a cusp, end of path, the `nav_msgs` wrapper.
 

@@ -51,6 +51,9 @@ struct PlanResult
   double cost{0.0};              // in the planner's cost units (metres of driving plus penalties)
   std::size_t expanded{0};       // search nodes expanded
   std::vector<SearchEdge> tree;  // in expansion order; only filled with PlanLimits::record_tree
+  // A search that ran but failed: the expanded node with the smallest heuristic (the first one on a tie), i.e. how
+  // close it got to the goal (delivery_bot_core#77). Empty on success and when no node was expanded.
+  std::optional<delivery_bot_geometry::Pose2> closest;
 };
 
 /// How a search may be stopped early. Both are optional.

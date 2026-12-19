@@ -120,13 +120,15 @@ private:
       }
       visit.closed = true;
       ++expanded_;
+      if (entry.h < closest_h_) {
+        closest_h_ = entry.h;
+        closest_ = entry.node;
+      }
       if (limits.record_tree && node.parent >= 0) {
         tree_.push_back({nodes_[static_cast<std::size_t>(node.parent)].pose, node.pose, node.direction});
       }
       if (const auto stop = check_limits(limits)) {
-        result.error = *stop;
-        result.expanded = expanded_;
-        return result;
+        return failed(*stop);
       }
       if (expanded_ > params_.max_expansions) {
         break;
@@ -134,8 +136,17 @@ private:
       try_shot(entry.node);
       expand(entry.node);
     }
-    result.error = PlanError::kNoPath;
+    return failed(PlanError::kNoPath);
+  }
+
+  [[nodiscard]] PlanResult failed(PlanError error) const
+  {
+    PlanResult result;
+    result.error = error;
     result.expanded = expanded_;
+    if (closest_ >= 0) {
+      result.closest = nodes_[static_cast<std::size_t>(closest_)].pose;
+    }
     return result;
   }
 
@@ -318,6 +329,8 @@ private:
   std::priority_queue<OpenEntry, std::vector<OpenEntry>, OpenOrder> open_;
   std::uint64_t order_{0};
   std::size_t expanded_{0};
+  double closest_h_{kInf};        // the smallest heuristic of an expanded node ...
+  std::int32_t closest_{-1};      // ... and that node
   std::vector<SearchEdge> tree_;  // only with PlanLimits::record_tree
 };
 
