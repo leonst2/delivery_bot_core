@@ -81,6 +81,9 @@ public:
     const delivery_bot_geometry::Pose2 & start, const delivery_bot_geometry::Segment & segment, int previous_direction,
     double previous_curvature) const;
 
+  /// The highest costmap cost (0 ... 100) at the points segment_cost samples along `path`.
+  [[nodiscard]] double path_max_cost(const delivery_bot_geometry::Path & path) const;
+
   /// Total cost of a path, as segment_cost summed over its segments.
   [[nodiscard]] double path_cost(const delivery_bot_geometry::Path & path) const;
 

@@ -33,6 +33,9 @@ struct PlannerParams
   int analytic_every{5};            // Reeds-Shepp shot to the goal every N expansions ...
   double analytic_radius{2.0};      // ... and at every expansion this close (m) to the goal
   bool far_shots_with_cusps{true};  // shots with cusps also count far from the goal (their cost includes the cusps)
+  // Shots farther from the goal than analytic_radius may not pass costmap cells of this cost or more (#85): the
+  // costmap's zone clearance band (90) next to forbidden zones. 100: no limit (lethal cells collide anyway).
+  int far_shot_max_cost{90};
   // A lattice node this close to the goal may end the path too (Reeds-Shepp shots reach the goal exactly, but next
   // to obstacles they mostly collide). The path then ends within the tolerance instead of on the goal.
   double goal_xy_tolerance{0.2};   // m
