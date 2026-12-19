@@ -99,7 +99,8 @@ private:
   /// Smooths a searched path (a reused one is smooth already) and fills the result's metrics.
   delivery_bot_geometry::Path post_process(
     const HybridAStar & planner, const PlanResult & planned, bool reused, PlanPath::Result & result) const;
-  /// The resampled path, followed by the route guide (if any) interpolated at the same spacing.
+  /// The resampled path, followed by the route guide (if any) interpolated at the same spacing, after a repeated
+  /// pose: consumers split the runs there as at a cusp, so no step leaves the kinematic part (delivery_bot_core#84).
   [[nodiscard]] nav_msgs::msg::Path to_message(
     const delivery_bot_geometry::Path & path, const std::vector<delivery_bot_geometry::Pose2> & route) const;
   /// viz: the search tree of a search (not of a reused path) on /viz/planner/search_tree (delivery_bot_core#6).

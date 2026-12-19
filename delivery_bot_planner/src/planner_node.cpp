@@ -358,9 +358,11 @@ nav_msgs::msg::Path PlannerNode::to_message(const dbg::Path & path, const std::v
   if (route.empty()) {
     return message;
   }
-  // The route guide is driven forward: after a path that ends reversing, the repeated pose marks the cusp.
+  // The route guide has no kinematics (its poses follow the 2D route, their yaw is the route direction over 2 m), so no
+  // step may run from the kinematic part into it: the repeated pose ends the kinematic part's last run, as at a cusp
+  // (delivery_bot_core#84). After a path that ends reversing it is the cusp too.
   dbg::Pose2 from = path.end();
-  if (!path.empty() && path.direction_at(path.length()) < 0) {
+  if (!path.empty()) {
     add(from);
   }
   for (const dbg::Pose2 & to : route) {
