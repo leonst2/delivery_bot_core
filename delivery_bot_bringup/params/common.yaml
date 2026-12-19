@@ -15,3 +15,8 @@
 /costmap:
   ros__parameters:
     zones.allowed: [3, 4, 6, 10]  # keep equal to the planner's zones.allowed
+
+# The executive checks every step and goal against the same zones (delivery_bot_core#66).
+/executive:
+  ros__parameters:
+    zones.allowed: [3, 4, 6, 10]  # keep equal to the planner's zones.allowed

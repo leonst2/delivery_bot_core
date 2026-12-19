@@ -5,7 +5,7 @@ import threading
 import time
 
 from geometry_msgs.msg import PoseStamped, TransformStamped
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import OccupancyGrid, Odometry
 import pytest
 import rclpy
 from rclpy.action import ActionClient, ActionServer, CancelResponse
@@ -320,3 +320,62 @@ def test_continuous_steps_are_joined_without_halting(ros):
     for previous, step in zip(world.steps, world.steps[1:], strict=False):
         assert step[0] < previous[-1] - 1e-6
         assert step[-1] > previous[-1] + 0.1
+
+
+# ---- zones (delivery_bot_core#66) -----------------------------------------------------------------------------------
+
+
+def zone_grid(code_at, width=200, height=100, origin=(-2.0, -2.5), resolution=0.05):
+    msg = OccupancyGrid()
+    msg.header.frame_id = 'map'
+    msg.info.resolution = resolution
+    msg.info.width, msg.info.height = width, height
+    msg.info.origin.position.x, msg.info.origin.position.y = origin
+    msg.info.origin.orientation.w = 1.0
+    msg.data = [code_at(origin[0] + (ix + 0.5) * resolution, origin[1] + (iy + 0.5) * resolution)
+                for iy in range(height) for ix in range(width)]
+    return msg
+
+
+def publish_zones(world, msg):
+    pub = world.create_publisher(OccupancyGrid, '/map/zones', STATE_LOG)
+    pub.publish(msg)
+    return pub
+
+
+def test_a_goal_on_the_street_is_moved_to_the_sidewalk(ros):
+    world, add, spin_until = ros
+    executive = add()
+    pub = publish_zones(world, zone_grid(lambda x, y: 2 if x > 1.5 else 3))  # street from x = 1.5 m
+    spin_until(lambda: executive.loop._zones.fine is not None)
+    handle = navigate(world, spin_until, 2.0)
+    response = result_of(handle, spin_until)
+    assert response.result.success
+    # The padded footprint reaches 0.625 m ahead of base_link: the goal moves back to x = 0.875 m.
+    assert world.planned_goal == pytest.approx(0.875)
+    assert world.x == pytest.approx(0.875)
+    moved = [m.detail for m in world.states if 'goal moved' in m.detail]
+    assert moved and moved[0].startswith('new goal; goal moved from (2.00, 0.00) (zone 2) to (0.88, ')
+    world.destroy_publisher(pub)
+
+
+def test_a_goal_in_the_water_is_rejected(ros):
+    world, add, spin_until = ros
+    executive = add(parameter_overrides=[Parameter('zones.goal_snap_radius', value=1.0)])
+    pub = publish_zones(world, zone_grid(lambda x, y: 9 if x > 1.0 else 3))
+    spin_until(lambda: executive.loop._zones.fine is not None)
+    response = result_of(navigate(world, spin_until, 4.0), spin_until)
+    assert (response.result.success, response.result.error_code) == (False, NavigateToGoal.Result.ERROR_NO_PATH)
+    assert 'no allowed cell where the robot fits within 1.0 m' in response.result.message
+    assert world.steps == []
+    world.destroy_publisher(pub)
+
+
+def test_zones_disabled_ignore_the_zone_layer(ros):
+    world, add, spin_until = ros
+    executive = add(parameter_overrides=[Parameter('zones.enabled', value=False)])
+    pub = publish_zones(world, zone_grid(lambda x, y: 9 if x > 1.0 else 3))
+    response = result_of(navigate(world, spin_until, 1.2), spin_until)
+    assert response.result.success
+    assert executive.loop._zones.fine is None
+    world.destroy_publisher(pub)

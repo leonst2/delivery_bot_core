@@ -21,6 +21,7 @@ from delivery_bot_executive.loop import (
     UpdateCostmap,
 )
 from delivery_bot_executive.yield_check import Track
+from delivery_bot_executive.zones import ZoneGrid, ZoneLayer
 from delivery_bot_planner.steps import Pose2
 
 SCAN, STEREO, TRACKS = '/scan/filtered', '/stereo/points', '/tracked_obstacles'
@@ -795,3 +796,184 @@ def test_the_lookahead_counts_only_searches():
     run.do(run.loop.plan_done(dataclasses.replace(straight(0.7, 3.0), reason='off the path (0.40 m, 3 deg)')))
     assert (run.loop.steps, run.loop.replans) == (2, 1)
     assert run.last(PublishState).detail == 'step 3 joined; replanned: off the path (0.40 m, 3 deg)'
+
+
+# ---- zones (delivery_bot_core#66) -----------------------------------------------------------------------------------
+
+
+def zone_grid(street, width=200, height=120, origin=(-2.0, -3.0), resolution=0.05, fill=3):
+    """Sidewalk (3), and the zone code ``street(x, y)`` returns where it isn't None (by the cell centre)."""
+    data = bytearray([fill] * (width * height))
+    for iy in range(height):
+        for ix in range(width):
+            code = street(origin[0] + (ix + 0.5) * resolution, origin[1] + (iy + 0.5) * resolution)
+            if code is not None:
+                data[iy * width + ix] = code
+    return ZoneGrid(origin[0], origin[1], resolution, width, height, bytes(data))
+
+
+# The street comes within 0.30 m of the path from x = 1.2 on: the robot's half width (0.27 m) + margin touches it.
+NARROWING = zone_grid(lambda x, y: 2 if y > 0.30 and x > 1.2 else None)
+
+
+def plan_cycle(run, result=None):
+    run.halt()
+    run.perceive()
+    run.do(run.loop.costmap_done(True))
+    return run.do(run.loop.plan_done(result or straight(run.x, run.goal.pose.x)))
+
+
+def test_a_step_that_leaves_the_allowed_zones_is_replanned_then_fails():
+    run = Run(continuous=False)
+    run.do(run.loop.zones(ZoneLayer(NARROWING)))
+    run.start()
+    run.cycle()  # 0 -> 0.5 stays on the sidewalk
+    for i in range(3):
+        n = len(run.effects)
+        plan_cycle(run, reused(straight(run.x, 3.0)))  # the planner keeps its route
+        assert not any(isinstance(e, ExecuteStep) for e in run.effects[n:])
+        assert run.loop.state == (State.HALT if i < 2 else State.FAILED)
+        published = run.last(PublishState)
+        assert published.detail.startswith(f'step leaves the allowed zones ({i + 1}/3): zone 2 at (')
+        # The plan after a rejected step is a replan, even though the planner kept its route.
+        assert published.replans == i
+        assert published.detail.endswith('; replanned: step leaves the allowed zones') == (i > 0)
+    finish = run.last(Finish)
+    assert (finish.success, finish.error, finish.steps, finish.replans) == (False, Error.NO_PATH, 1, 2)
+
+
+def test_the_replan_after_a_rejected_step_shows_the_planners_reason_too():
+    run = Run(continuous=False)
+    run.do(run.loop.zones(ZoneLayer(NARROWING)))
+    run.start()
+    run.cycle()
+    plan_cycle(run, reused(straight(run.x, 3.0)))
+    plan_cycle(run, dataclasses.replace(straight(run.x, 3.0), reason='blocked 0.7 m ahead'))
+    assert run.loop.replans == 1
+    assert run.last(PublishState).detail.startswith('step leaves the allowed zones (2/3)')
+    halt = [e for e in run.effects if isinstance(e, PublishState) and e.state == State.HALT][-1]
+    assert halt.detail.endswith('; replanned: step leaves the allowed zones, blocked 0.7 m ahead')
+
+
+def test_a_step_that_passes_resets_the_zone_rejections():
+    run = Run(continuous=False, max_replan_failures=2)
+    run.do(run.loop.zones(ZoneLayer(NARROWING)))
+    run.start()
+    run.cycle()
+    plan_cycle(run)  # rejected (1/2)
+    assert run.loop.state == State.HALT
+    run.do(run.loop.zones(ZoneLayer(None)))  # the window moved: no zones here
+    plan_cycle(run)
+    run.step_ok()
+    run.do(run.loop.zones(ZoneLayer(NARROWING)))
+    plan_cycle(run)  # rejected (1/2) again, not 2/2
+    assert run.loop.state == State.HALT
+    assert '(1/2)' in run.last(PublishState).detail
+
+
+def test_steps_are_not_checked_without_zones_or_when_disabled():
+    for run in (Run(continuous=False), Run(continuous=False, zones_enabled=False)):
+        if not run.loop.config.zones_enabled:
+            run.do(run.loop.zones(ZoneLayer(NARROWING)))
+        run.start()
+        for _ in range(6):
+            run.cycle()
+        run.halt()
+        assert run.last(Finish).success
+
+
+def test_a_joined_step_that_leaves_the_allowed_zones_is_not_joined():
+    run = Run()
+    run.do(run.loop.zones(ZoneLayer(NARROWING)))
+    first_step(run)
+    effects = lookahead(run, 0.2)  # the joined step would run to 1.0: its front reaches the narrowing
+    assert not any(isinstance(e, ExecuteStep) for e in effects)
+    assert not any('allowed zones' in e.detail for e in effects if isinstance(e, PublishState))  # not counted
+    run.do(run.loop.step_done(StepResult(True, travelled=0.5)))
+    assert run.loop.state == State.HALT
+
+
+def test_a_goal_on_the_street_is_moved_to_the_sidewalk():
+    street = zone_grid(lambda x, y: 2 if y > 1.0 else None)
+    run = Run(continuous=False)
+    run.do(run.loop.zones(ZoneLayer(street)))
+    goal = Goal(Pose2(3.0, 2.0, 0.5), 0.0, handle='street')
+    run.start(goal)
+    detail = run.last(PublishState).detail
+    assert detail.startswith('new goal; goal moved from (3.00, 2.00) (zone 2) to (3.03, ')
+    moved = run.loop.goal
+    assert moved.handle == 'street' and moved.pose.yaw == 0.5
+    assert moved.pose.y < 1.0
+    run.halt()
+    run.perceive()
+    run.do(run.loop.costmap_done(True))
+    assert run.last(Plan).goal == moved
+
+
+def test_a_goal_without_allowed_zones_nearby_is_rejected():
+    water = zone_grid(lambda x, y: 9 if x > 0.0 else None)
+    run = Run(goal_snap_radius=1.0)
+    run.do(run.loop.zones(ZoneLayer(water)))
+    run.start()
+    finish = run.last(Finish)
+    assert (finish.success, finish.error, finish.goal) == (False, Error.NO_PATH, GOAL)
+    assert finish.message == ('goal (3.00, 0.00) in zone 9: no allowed cell where the robot fits within 1.0 m '
+                              '(fine zones)')
+    assert run.states() == [State.FAILED]
+    assert run.loop.goal is None and not any(isinstance(e, Plan) for e in run.effects)
+
+
+def test_a_goal_in_no_data_is_kept():
+    unknown = zone_grid(lambda x, y: 0 if x > 2.0 else 2)
+    run = Run()
+    run.do(run.loop.zones(ZoneLayer(unknown)))
+    run.start()
+    assert run.loop.goal == GOAL and run.last(PublishState).detail == 'new goal'
+
+
+def test_a_goal_checked_on_the_coarse_zones_is_checked_again_on_the_window():
+    # The coarse zones ("allowed wins") let a crosswalk-edge goal through that the fine window puts on the street.
+    coarse = zone_grid(lambda x, y: None, width=40, height=40, origin=(-5.0, -5.0), resolution=0.25)
+    run = Run(continuous=False)
+    run.do(run.loop.zones(ZoneLayer(None, coarse)))
+    run.start()
+    assert run.loop.goal == GOAL
+    run.do(run.loop.zones(ZoneLayer(zone_grid(lambda x, y: 2 if x > 2.5 else None), coarse)))
+    run.halt()
+    run.perceive()
+    run.do(run.loop.costmap_done(True))
+    published = run.last(PublishState)
+    assert published.state == State.PLAN
+    assert published.detail.startswith('goal moved from (3.00, 0.00) (zone 2) to (')
+    assert run.last(Plan).goal.pose.x == pytest.approx(2.5 - 0.625)  # the padded footprint ends at the street
+    # Checked on the window now: not again.
+    run.do(run.loop.plan_done(straight(0.0, run.loop.goal.pose.x)))
+    run.step_ok()
+    plan_cycle(run)
+    assert 'goal moved' not in run.last(PublishState).detail
+
+
+def test_zone_checks_are_deterministic():
+    def scenario():
+        run = Run(continuous=False)
+        run.do(run.loop.zones(ZoneLayer(NARROWING)))
+        run.start(Goal(Pose2(3.0, 0.5, 0.0), 0.0, handle='g'))
+        run.cycle()
+        plan_cycle(run)
+        return run.effects
+
+    assert scenario() == scenario()
+
+
+def test_a_snapped_goal_is_reachable_through_the_step_check():
+    run = Run(continuous=False)
+    run.do(run.loop.zones(ZoneLayer(zone_grid(lambda x, y: 2 if x > 2.5 else None))))
+    run.start()
+    goal_x = run.loop.goal.pose.x
+    assert goal_x == pytest.approx(1.875)
+    for _ in range(4):
+        plan_cycle(run, reused(straight(run.x, goal_x)))
+        run.step_ok()
+    run.halt()
+    finish = run.last(Finish)
+    assert (finish.success, finish.steps, finish.replans) == (True, 4, 0)

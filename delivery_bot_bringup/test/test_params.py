@@ -30,9 +30,11 @@ def test_planner_treats_only_lethal_costmap_cells_as_obstacles():
     assert load('common.yaml')['/planner']['ros__parameters']['occupied_threshold'] == 100
 
 
-def test_costmap_and_planner_allow_the_same_zones():
-    """delivery_bot_core#65: the costmap (fine window) and the planner (coarse map) must forbid the same zones."""
+def test_costmap_planner_and_executive_allow_the_same_zones():
+    """delivery_bot_core#65: the costmap (fine window) and the planner (coarse map) must forbid the same zones, and the
+    executive's step and goal checks (delivery_bot_core#66) too."""
     common = load('common.yaml')
     allowed = common['/planner']['ros__parameters']['zones.allowed']
     assert allowed == common['/costmap']['ros__parameters']['zones.allowed']
+    assert allowed == common['/executive']['ros__parameters']['zones.allowed']
     assert allowed == [3, 4, 6, 10]
