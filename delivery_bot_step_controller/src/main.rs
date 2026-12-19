@@ -133,6 +133,10 @@ impl State {
             .filter(|odom| now - odom.stamp <= stale_ns);
         if odom.is_none() {
             self.problem = Some("no current /odom".to_owned());
+        } else if pose.is_some() {
+            // Both fresh again: a short gap that the controller rode out leaves no warning behind (the problem is
+            // only ever an input problem).
+            self.problem = None;
         }
         Inputs {
             pose,
@@ -194,6 +198,7 @@ fn declare_params(node: &Node) -> Result<Params> {
         presteer_tolerance: f("presteer_tolerance", d.presteer_tolerance)?,
         max_cross_track_error: f("max_cross_track_error", d.max_cross_track_error)?,
         stale_timeout: f("stale_timeout", d.stale_timeout)?,
+        input_loss_timeout: f("input_loss_timeout", d.input_loss_timeout)?,
         timeout_factor: f("timeout_factor", d.timeout_factor)?,
         timeout_extra: f("timeout_extra", d.timeout_extra)?,
         stop_timeout: f("stop_timeout", d.stop_timeout)?,

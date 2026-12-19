@@ -119,6 +119,11 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
   route_params_.window_margin = declare_parameter("route_guide.window_margin", route_params_.window_margin);
   route_params_.min_kinematic_ahead =
     declare_parameter("route_guide.min_kinematic_ahead", route_params_.min_kinematic_ahead);
+  route_params_.max_reroutes = static_cast<int>(std::max<std::int64_t>(
+    declare_parameter("route_guide.max_reroutes", static_cast<std::int64_t>(route_params_.max_reroutes)), 0));
+  route_params_.block_radius = std::max(declare_parameter("route_guide.block_radius", route_params_.block_radius), 0.0);
+  route_params_.max_blocked = static_cast<int>(std::max<std::int64_t>(
+    declare_parameter("route_guide.max_blocked", static_cast<std::int64_t>(route_params_.max_blocked)), 0));
   route_params_.min_subgoal_distance = reuse_params_.check_window;
   // A kept route's check window and its join (up to join_ahead.back()) must lie on the kinematic part.
   const double kinematic_floor = reuse_params_.check_window + reuse_params_.join_ahead.back();
@@ -224,6 +229,7 @@ void PlannerNode::on_coarse_map(const nav_msgs::msg::OccupancyGrid & map)
     coarse_map_.reset();
     const std::lock_guard<std::mutex> lock(state_mutex_);
     coarse_costs_.reset();  // a single map was loaded: no coarse map any more
+    route_blocks_.clear();  // the disks belong to the coarse map they were found on
     RCLCPP_INFO(get_logger(), "no coarse map: routes are searched on %s only", map_subscription_->get_topic_name());
     return;
   }
@@ -294,10 +300,17 @@ void PlannerNode::update_coarse_costs(const dbc::Grid & map)
   {
     const std::lock_guard<std::mutex> lock(state_mutex_);
     coarse_costs_ = std::move(costs);
+    route_blocks_.clear();  // the disks belong to the coarse map they were found on
   }
   RCLCPP_INFO(
     get_logger(), "coarse map %d x %d at %.3f m%s, costs in %.0f ms", map.width(), map.height(), map.resolution(),
     zones != nullptr ? " with zones" : "", ms.count());
+}
+
+std::vector<BlockedDisk> PlannerNode::blocked_disks()
+{
+  const std::lock_guard<std::mutex> lock(state_mutex_);
+  return route_blocks_.disks();
 }
 
 void PlannerNode::on_tf(const tf2_msgs::msg::TFMessage & message)
@@ -526,10 +539,11 @@ bool PlannerNode::escape_start(Snapshot & snap) const
 PlanResult PlannerNode::search(
   const Snapshot & snap, const dbg::Pose2 & target, const std::shared_ptr<GoalHandle> & goal_handle,
   std::chrono::steady_clock::time_point started, std::string & replan_reason, std::shared_ptr<const HybridAStar> & used,
-  std::vector<dbg::Pose2> & route) const
+  std::vector<dbg::Pose2> & route, BlockUpdate & blocks) const
 {
   used = snap.planner;
   route.clear();
+  blocks = {};
   const dbg::Pose2 start = snap.start.value_or(dbg::Pose2{});
   // Fast path: the route to the same goal still fits close ahead (delivery_bot_core#67).
   ReuseResult reuse =
@@ -591,17 +605,30 @@ PlanResult PlannerNode::search(
   }
   // The coarse map gives only a 2D route; Hybrid A* runs in the window, to a subgoal on that route.
   const double overlay_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-  GuidedPlan guided = plan_guided(*snap.planner, *checker, start, target, route_params_, limits);
+  GuidedPlan guided = plan_guided(*snap.planner, *checker, start, target, route_params_, limits, snap.blocked);
   if (guided.route_in_window && in_window) {
     return std::move(*in_window);  // the route never leaves the window, where the search found no path
+  }
+  // Every disk comes from searches that ended in kNoPath, also if a later reroute timed out.
+  blocks.added = std::move(guided.blocked);
+  blocks.drop_kept = guided.dropped_kept;
+  if (guided.dropped_kept) {
+    RCLCPP_INFO(
+      get_logger(), "PlanPath: the %zu disk(s) kept for this goal closed every route: dropped", snap.blocked.size());
+  }
+  if (!blocks.added.empty()) {
+    RCLCPP_INFO(
+      get_logger(), "PlanPath: route guide rerouted %zu time(s) around an undrivable passage (%zu disk(s) added)",
+      guided.reroutes, blocks.added.size());
   }
   if (guided.kinematic.error == PlanError::kNone) {
     RCLCPP_INFO(
       get_logger(),
       "PlanPath: route guide on the coarse map (overlay %.0f ms): subgoal (%.2f, %.2f, %.0f deg) in the %d x %d "
-      "window after %zu fine search(es), %.1f m route guide to the goal",
+      "window after %zu fine search(es) (%zu expansions in all), %.1f m route guide to the goal",
       overlay_ms, guided.subgoal.x, guided.subgoal.y, guided.subgoal.yaw * 180.0 / dbg::kPi, fine.width(),
-      fine.height(), guided.attempts, route_length(guided.kinematic.path.end(), guided.route));
+      fine.height(), guided.attempts, guided.kinematic.expanded,
+      route_length(guided.kinematic.path.end(), guided.route));
   } else {
     RCLCPP_INFO(
       get_logger(), "PlanPath: route guide on the coarse map: no path (%zu fine search(es), error %d)", guided.attempts,
@@ -638,10 +665,26 @@ void PlannerNode::execute(const std::shared_ptr<GoalHandle> & goal_handle)
     return;
   }
   const dbg::Pose2 target = to_pose(goal->goal.pose);
+  {
+    // Only an accepted request to another goal clears the disks.
+    const std::lock_guard<std::mutex> lock(state_mutex_);
+    snap.blocked = route_blocks_.for_goal(target);
+    snap.blocks_generation = route_blocks_.generation();
+  }
   std::string replan_reason;
   std::shared_ptr<const HybridAStar> used;
   std::vector<dbg::Pose2> route;
-  const PlanResult planned = search(snap, target, goal_handle, started, replan_reason, used, route);
+  BlockUpdate blocks;
+  const PlanResult planned = search(snap, target, goal_handle, started, replan_reason, used, route, blocks);
+  if (!blocks.added.empty() || blocks.drop_kept) {
+    const std::lock_guard<std::mutex> lock(state_mutex_);
+    if (route_blocks_.generation() == snap.blocks_generation) {  // else found on a coarse map replaced meanwhile
+      if (blocks.drop_kept) {
+        route_blocks_.clear();
+      }
+      route_blocks_.add(target, blocks.added, static_cast<std::size_t>(route_params_.max_blocked));
+    }
+  }
   const bool reused = replan_reason.empty();
   result->reused = reused;
   result->replan_reason = replan_reason;

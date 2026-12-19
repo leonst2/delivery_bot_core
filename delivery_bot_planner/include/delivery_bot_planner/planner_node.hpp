@@ -44,6 +44,9 @@ public:
 
   explicit PlannerNode(const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
 
+  /// The route guide's blocked disks kept for the current goal (delivery_bot_core#77), for tests and diagnostics.
+  [[nodiscard]] std::vector<BlockedDisk> blocked_disks();
+
 private:
   void on_map(const nav_msgs::msg::OccupancyGrid & map);
   /// /map/coarse (delivery_bot_core#73): its costs, for routes to goals outside the costmap window.
@@ -67,6 +70,14 @@ private:
     std::optional<delivery_bot_geometry::Path> previous_path;
     std::vector<delivery_bot_geometry::Pose2> previous_route;  // the route guide after previous_path, if any
     delivery_bot_geometry::Pose2 previous_goal;
+    std::vector<BlockedDisk> blocked;    // the route guide's blocked disks for this goal (delivery_bot_core#77) ...
+    std::uint64_t blocks_generation{0};  // ... and their generation (a new coarse map counts it on)
+  };
+  // What a search changes in the kept disks: these added, the kept ones dropped first if they closed every route.
+  struct BlockUpdate
+  {
+    std::vector<BlockedDisk> added;
+    bool drop_kept{false};
   };
 
   [[nodiscard]] Snapshot snapshot(const PlanPath::Goal & goal);
@@ -76,11 +87,13 @@ private:
   [[nodiscard]] bool escape_start(Snapshot & snap) const;
   /// The reused previous path (`replan_reason` empty) or a fresh search (`replan_reason` says why). `used` is the
   /// planner whose map the result was found on: the fine window's, or the coarse map's. `route` is the route guide
-  /// after the (kinematic) result to a goal outside the window, empty if the result reaches the goal.
+  /// after the (kinematic) result to a goal outside the window, empty if the result reaches the goal. `blocks` says how
+  /// the route guide changed the disks kept for the goal.
   [[nodiscard]] PlanResult search(
     const Snapshot & snap, const delivery_bot_geometry::Pose2 & target, const std::shared_ptr<GoalHandle> & goal_handle,
     std::chrono::steady_clock::time_point started, std::string & replan_reason,
-    std::shared_ptr<const HybridAStar> & used, std::vector<delivery_bot_geometry::Pose2> & route) const;
+    std::shared_ptr<const HybridAStar> & used, std::vector<delivery_bot_geometry::Pose2> & route,
+    BlockUpdate & blocks) const;
   void execute(const std::shared_ptr<GoalHandle> & goal_handle);
   /// Smooths and validates a found path, fills the result from it and logs its metrics; returns the final path.
   /// Smooths a searched path (a reused one is smooth already) and fills the result's metrics.
@@ -141,6 +154,9 @@ private:
   std::vector<delivery_bot_geometry::Pose2> last_route_;
   ReuseParams reuse_params_;
   delivery_bot_geometry::Pose2 last_goal_;
+  // Passages the route guide routes around for the current goal (delivery_bot_core#77); a new goal or coarse map
+  // clears them.
+  RouteBlocks route_blocks_;
 
   std::mutex plan_mutex_;  // one search at a time
 };

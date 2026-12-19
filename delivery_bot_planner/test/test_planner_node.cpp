@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -63,6 +64,50 @@ nav_msgs::msg::OccupancyGrid map()
   return m;
 }
 
+// delivery_bot_core#77: corridors with a cost rising from 0 on the centre line to 50 at the walls, `width` x `height`
+// cells from the origin. The short way to the goal (30, 14) is a 1 m corridor with a 120 degree bend at (7.7, 7.7) and
+// a right-angle turn at (3.1, 14), where the robot gets stuck; the long way runs along y = 6 m to x = 36 m and back.
+nav_msgs::msg::OccupancyGrid corridors(float resolution, std::uint32_t width, std::uint32_t height)
+{
+  const double deg = std::acos(-1.0) / 180.0;
+  const std::array<double, 2> bend{3.0 + 5.0 * std::cos(20.0 * deg), 6.0 + 5.0 * std::sin(20.0 * deg)};
+  const std::array<double, 2> leg{bend[0] + 6.0 * std::cos(140.0 * deg), bend[1] + 6.0 * std::sin(140.0 * deg)};
+  struct Piece
+  {
+    std::array<double, 2> a;
+    std::array<double, 2> b;
+    double width;
+  };
+  const std::vector<Piece> pieces{
+    {{1.0, 6.0}, {36.0, 6.0}, 1.4}, {{36.0, 6.0}, {36.0, 14.0}, 1.4},    {{3.0, 6.0}, bend, 1.0}, {bend, leg, 1.0},
+    {leg, {leg[0], 14.0}, 1.0},     {{leg[0], 14.0}, {36.0, 14.0}, 1.0},
+  };
+  nav_msgs::msg::OccupancyGrid m;
+  m.header.frame_id = "map";
+  m.info.resolution = resolution;
+  m.info.width = width;
+  m.info.height = height;
+  m.info.origin.orientation.w = 1.0;
+  m.data.assign(std::size_t{width} * height, 100);
+  for (std::uint32_t y = 0; y < height; ++y) {
+    for (std::uint32_t x = 0; x < width; ++x) {
+      const double cx = (x + 0.5) * resolution;
+      const double cy = (y + 0.5) * resolution;
+      double relative = 2.0;  // distance to the centre line / half the width, the smallest over the pieces
+      for (const Piece & p : pieces) {
+        const double dx = p.b[0] - p.a[0];
+        const double dy = p.b[1] - p.a[1];
+        const double t = std::clamp(((cx - p.a[0]) * dx + (cy - p.a[1]) * dy) / (dx * dx + dy * dy), 0.0, 1.0);
+        relative = std::min(relative, std::hypot(cx - p.a[0] - t * dx, cy - p.a[1] - t * dy) / (p.width / 2.0));
+      }
+      if (relative < 1.0) {
+        m.data[std::size_t{y} * width + x] = static_cast<std::int8_t>(std::lround(50.0 * relative));
+      }
+    }
+  }
+  return m;
+}
+
 class PlannerNodeTest : public ::testing::Test
 {
 protected:
@@ -78,6 +123,7 @@ protected:
        {"coarse_zones_topic", std::string("/test/map/zones/coarse")},
        {"zones_topic", std::string("/test/map/zones")},
        {"default_time_limit", 5.0},
+       {"route_guide.block_radius", 1.2},  // the corridors of the reroute test are close together
        {"viz", viz()}});
     planner_ = std::make_shared<delivery_bot_planner::PlannerNode>(options);
     helper_ = std::make_shared<rclcpp::Node>("planner_test_helper");
@@ -477,6 +523,70 @@ TEST_F(PlannerNodeTest, EscapesAStartOnForbiddenZoneCells)  // NOLINT(readabilit
   EXPECT_EQ(pole.result->error_code, PlanPath::Result::ERROR_INVALID_START);
   zones_publisher_->publish(nav_msgs::msg::OccupancyGrid());
   std::this_thread::sleep_for(100ms);
+}
+
+// delivery_bot_core#77: every subgoal on the short way fails, so the route guide blocks its right-angle turn and takes
+// the long way. The disk is kept for the goal, so the next plan takes the long way at once; a new coarse map or a new goal
+// clears it.
+TEST_F(
+  PlannerNodeTest, KeepsBlockedPassagesPerGoalUntilANewCoarseMap)  // NOLINT(readability-function-cognitive-complexity)
+{
+  const auto coarse = corridors(0.2F, 200, 100);  // 40 x 20 m
+  coarse_publisher_->publish(coarse);
+  std::this_thread::sleep_for(300ms);
+  publish_map_and_wait(corridors(0.1F, 200, 200));  // the window: 20 x 20 m from the origin
+
+  PlanPath::Goal goal;
+  goal.start = pose("map", 2.0, 6.0, 0.0);
+  goal.goal = pose("map", 30.0, 14.0, 0.0);
+  // The highest point of the plan in the window: about 6 m on the long way, above 9 m on the short one.
+  const auto highest_in_window = [](const nav_msgs::msg::Path & path) {
+    double top = 0.0;
+    for (const auto & p : path.poses) {
+      if (p.pose.position.x < 20.0) {
+        top = std::max(top, p.pose.position.y);
+      }
+    }
+    return top;
+  };
+  const auto turn_disk = [this] {
+    const auto disks = planner_->blocked_disks();
+    ASSERT_EQ(disks.size(), 1U);
+    EXPECT_LT(std::hypot(disks[0].centre.x() - 3.1, disks[0].centre.y() - 14.0), 1.2);  // at the right-angle turn
+    EXPECT_EQ(disks[0].radius, 1.2);
+  };
+  EXPECT_TRUE(planner_->blocked_disks().empty());
+  const auto rerouted = plan(goal);
+  ASSERT_EQ(rerouted.code, rclcpp_action::ResultCode::SUCCEEDED);
+  EXPECT_LT(highest_in_window(rerouted.result->path), 7.5);
+  EXPECT_NEAR(rerouted.result->path.poses.back().pose.position.x, 30.0, 1e-6);
+  turn_disk();
+
+  // Planned again (the kinematic part is shorter than min_kinematic_ahead): the same way, the disk stays.
+  const auto again = plan(goal);
+  ASSERT_EQ(again.code, rclcpp_action::ResultCode::SUCCEEDED);
+  EXPECT_FALSE(again.result->reused);
+  EXPECT_LT(highest_in_window(again.result->path), 7.5);
+  turn_disk();
+
+  // The coarse map arrives again (a /load_map): the disks belong to the old one.
+  coarse_publisher_->publish(coarse);
+  std::this_thread::sleep_for(300ms);
+  EXPECT_TRUE(planner_->blocked_disks().empty());
+  const auto reloaded = plan(goal);
+  ASSERT_EQ(reloaded.code, rclcpp_action::ResultCode::SUCCEEDED);
+  EXPECT_LT(highest_in_window(reloaded.result->path), 7.5);
+  turn_disk();  // found again
+
+  // A request to another goal clears them; a rejected one doesn't.
+  PlanPath::Goal wrong = goal;
+  wrong.goal.header.frame_id = "odom";
+  EXPECT_EQ(plan(wrong).code, rclcpp_action::ResultCode::ABORTED);
+  turn_disk();
+  PlanPath::Goal near = goal;
+  near.goal = pose("map", 12.0, 6.0, 0.0);
+  ASSERT_EQ(plan(near).code, rclcpp_action::ResultCode::SUCCEEDED);
+  EXPECT_TRUE(planner_->blocked_disks().empty());
 }
 
 TEST_F(PlannerNodeTest, RejectsGoalsInOtherFrames)

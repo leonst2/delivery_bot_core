@@ -22,7 +22,7 @@ const SEARCH_BACK: f64 = 0.1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Succeeded,
-    /// Cross-track error too large, or no pose / odometry.
+    /// Cross-track error too large, or no pose / odometry for longer than `input_loss_timeout`.
     TrackingLost,
     Timeout,
     Cancelled,
@@ -85,6 +85,8 @@ pub struct StepController {
     speed: f64,
     elapsed: f64,
     stop_elapsed: f64,
+    /// How long the pose or the odometry has been missing (0 while both are there).
+    missing: f64,
     progress: f64,
     travelled: f64,
     last_odom: Option<Pose2>,
@@ -143,6 +145,7 @@ impl StepController {
             speed: 0.0,
             elapsed: 0.0,
             stop_elapsed: 0.0,
+            missing: 0.0,
             progress: 0.0,
             travelled: 0.0,
             last_odom: None,
@@ -269,9 +272,9 @@ impl StepController {
             return self.update_stop(Outcome::Timeout, inputs, dt);
         }
         let (Some(pose), Some(_)) = (inputs.pose, inputs.speed) else {
-            self.stop(Outcome::TrackingLost);
-            return self.update_stop(Outcome::TrackingLost, inputs, dt);
+            return self.update_without_inputs(inputs, dt);
         };
+        self.missing = 0.0;
         if self.cross_track.abs() > self.params.max_cross_track_error {
             self.stop(Outcome::TrackingLost);
             return self.update_stop(Outcome::TrackingLost, inputs, dt);
@@ -301,6 +304,24 @@ impl StepController {
             self.stop(Outcome::Succeeded);
             return self.update_stop(Outcome::Succeeded, inputs, dt);
         }
+        Command {
+            speed: self.direction * self.speed,
+            steering_angle: self.steering,
+        }
+    }
+
+    // A gap in the pose or odometry: brake along max_decel with the last steering (never speed up blind), and give
+    // up only when the gap lasts longer than input_loss_timeout. The next cycle with inputs drives on.
+    fn update_without_inputs(&mut self, inputs: &Inputs, dt: f64) -> Command {
+        self.missing += dt;
+        if self.missing > self.params.input_loss_timeout {
+            self.stop(Outcome::TrackingLost);
+            return self.update_stop(Outcome::TrackingLost, inputs, dt);
+        }
+        if self.phase != Phase::Drive {
+            return self.halted();
+        }
+        self.speed = (self.speed - self.limits.decel * dt).max(0.0);
         Command {
             speed: self.direction * self.speed,
             steering_angle: self.steering,
