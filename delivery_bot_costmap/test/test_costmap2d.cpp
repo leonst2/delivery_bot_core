@@ -198,7 +198,9 @@ TEST(Costmap2D, ForbiddenZonesAreLethalBeforeTheInflation)  // NOLINT(readabilit
       zones.set(x, y, 2);
     }
   }
-  dbcm::Costmap2D costmap;
+  dbcm::CostmapParams inflation_only;
+  inflation_only.zone_clearance.cost = 0;  // the band (delivery_bot_core#85) has its own test
+  dbcm::Costmap2D costmap(inflation_only);
   costmap.set_static_map(map, &zones);
   const Grid & costs = costmap.static_costs();
   EXPECT_EQ(costs.at(20, 20), dbcm::kLethal);
@@ -221,4 +223,48 @@ TEST(Costmap2D, ForbiddenZonesAreLethalBeforeTheInflation)  // NOLINT(readabilit
   dbcm::CostmapParams params;
   params.zones_allowed = {101};
   EXPECT_THROW(dbcm::Costmap2D{params}, std::invalid_argument);
+}
+
+TEST(Costmap2D, ZoneClearanceBandIsPartOfTheStaticCache)  // NOLINT(readability-function-cognitive-complexity)
+{
+  // 4 x 4 m at 0.05 m: a street in the upper half (y >= 2 m), a sidewalk below; a wall at y 0.5 m.
+  const int n = 80;
+  Grid map(n, n, 0.05, 0.0, 0.0, std::int8_t{0});
+  for (int x = 0; x < n; ++x) {
+    map.set(x, 10, 100);
+  }
+  Grid zones(n, n, 0.05, 0.0, 0.0, std::int8_t{3});
+  for (int y = 40; y < n; ++y) {
+    for (int x = 0; x < n; ++x) {
+      zones.set(x, y, 2);
+    }
+  }
+  dbcm::Costmap2D costmap;
+  costmap.set_static_map(map, &zones);
+  const Grid & costs = costmap.static_costs();
+  EXPECT_EQ(costs.at(40, 40), dbcm::kLethal);  // the street
+  // The band: 90 up to 0.5 m from the street's cell centres (cells 39 ... 30), linear to 0 at 0.7 m (cell 26).
+  EXPECT_EQ(costs.at(40, 39), 90);
+  EXPECT_EQ(costs.at(40, 30), 90);
+  EXPECT_LT(costs.at(40, 28), 90);
+  EXPECT_GT(costs.at(40, 28), costs.at(40, 27));
+  // Beyond the band only the inflation of the street and the wall is left: it is lower than the band.
+  dbcm::CostmapParams band_off;
+  band_off.zone_clearance.cost = 0;
+  dbcm::Costmap2D no_band(band_off);
+  no_band.set_static_map(map, &zones);
+  for (int y = 0; y < 40; ++y) {
+    EXPECT_GE(costs.at(40, y), no_band.static_costs().at(40, y)) << y;
+    if (y != 10) {
+      EXPECT_LT(costs.at(40, y), dbcm::kLethal) << y;  // row 10 is the wall
+    }
+    if (y > 10 && y < 26) {
+      EXPECT_EQ(costs.at(40, y), no_band.static_costs().at(40, y)) << y;  // the wall gets no band
+    }
+  }
+  // An update keeps it, and obstacles combine with it by maximum.
+  const Grid observation(4, 4, 0.05, 1.0, 1.4, std::int8_t{100});
+  costmap.update(&observation, {});
+  EXPECT_EQ(costmap.global().at(40, 35), 90);
+  EXPECT_EQ(costmap.global().at(21, 29), dbcm::kLethal);
 }

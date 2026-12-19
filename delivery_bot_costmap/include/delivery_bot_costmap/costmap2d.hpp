@@ -24,6 +24,7 @@ struct CostmapParams
   double inflation_decay{3.0};   // 1/m
   PredictionParams prediction;
   std::vector<int> zones_allowed{kDefaultAllowedZones};  // zone codes the robot may drive on (delivery_bot_core#65)
+  ZoneClearanceParams zone_clearance;                    // soft band next to forbidden zones (delivery_bot_core#85)
 
   /// The inflation parameters: inscribed radius 0, so only obstacle cells themselves are lethal.
   [[nodiscard]] delivery_bot_collision::InflationParams inflation() const;
@@ -43,7 +44,8 @@ public:
 
   /// Sets the static map (replaces the previous one and its cache). Clears the master grid to the static costs.
   /// With `zones` (the zone layer, same geometry as `map`, else std::invalid_argument), cells of a zone outside
-  /// `zones_allowed` are lethal before the inflation (apply_zones); they are part of the cached static costs.
+  /// `zones_allowed` are lethal before the inflation (apply_zones), and the zone clearance band
+  /// (apply_zone_clearance) is added after it; both are part of the cached static costs.
   void set_static_map(const Grid & map, const Grid * zones = nullptr);
   [[nodiscard]] bool has_map() const { return has_map_; }
 

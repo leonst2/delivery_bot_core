@@ -190,3 +190,63 @@ TEST(ZoneLayer, NeedsTheMapGeometry)
   EXPECT_FALSE(dbcm::same_geometry(costs, Grid(20, 20, 0.1, 0.1, 0.0, std::int8_t{3})));
   EXPECT_THROW(dbcm::apply_zones(costs, Grid(20, 20, 0.1, 0.0, 0.1, std::int8_t{2}), {3}), std::invalid_argument);
 }
+
+TEST(ZoneClearance, FlatBandThenLinearToZeroAndNeverLethal)  // NOLINT(readability-function-cognitive-complexity)
+{
+  const dbcm::ZoneClearanceParams params;  // 90 up to 0.5 m, 0 from 0.7 m
+  EXPECT_EQ(dbcm::zone_clearance_cost(0.0, params), 90);
+  EXPECT_EQ(dbcm::zone_clearance_cost(0.5, params), 90);
+  EXPECT_EQ(dbcm::zone_clearance_cost(0.6, params), 45);
+  EXPECT_EQ(dbcm::zone_clearance_cost(0.69, params), 5);  // rounded up
+  EXPECT_EQ(dbcm::zone_clearance_cost(0.7, params), 0);
+  for (int i = 0; i < 100; ++i) {
+    const double d = 0.01 * i;
+    EXPECT_GE(dbcm::zone_clearance_cost(d, params), dbcm::zone_clearance_cost(d + 0.01, params));
+  }
+
+  dbcm::ZoneClearanceParams invalid;
+  invalid.cost = 100;  // lethal is for real obstacles and the zones themselves
+  EXPECT_THROW(invalid.validate(), std::invalid_argument);
+  invalid = {};
+  invalid.cost = -1;
+  EXPECT_THROW(invalid.validate(), std::invalid_argument);
+  invalid = {};
+  invalid.radius = invalid.full_distance;
+  EXPECT_THROW(invalid.validate(), std::invalid_argument);
+  invalid = {};
+  invalid.full_distance = -0.1;
+  EXPECT_THROW(invalid.validate(), std::invalid_argument);
+  EXPECT_NO_THROW(dbcm::ZoneClearanceParams{}.validate());
+}
+
+TEST(ZoneClearance, BandAroundForbiddenZonesOnlyByMaximum)  // NOLINT(readability-function-cognitive-complexity)
+{
+  // 2 m x 0.1 m: a street in the first cell, sidewalk after it, a building far right; an obstacle at x 1.5 m.
+  Grid costs(20, 1, 0.1, 0.0, 0.0, std::int8_t{0});
+  costs.set(15, 0, dbcm::kLethal);  // a real obstacle: no band around it
+  costs.set(3, 0, 95);              // a higher cost stays
+  costs.set(5, 0, dbcm::kUnknown);  // unknown cells near a zone get the band, like the inflation
+  Grid zones(20, 1, 0.1, 0.0, 0.0, std::int8_t{3});
+  zones.set(0, 0, 2);
+  zones.set(19, 0, 0);  // no data: not a border
+  dbcm::apply_zone_clearance(costs, zones, dbcm::kDefaultAllowedZones, {});
+  EXPECT_EQ(costs.at(0, 0), 90);  // the zone layer makes it lethal, this layer doesn't
+  EXPECT_EQ(costs.at(1, 0), 90);
+  EXPECT_EQ(costs.at(3, 0), 95);
+  EXPECT_EQ(costs.at(5, 0), 90);       // 0.5 m
+  EXPECT_NEAR(costs.at(6, 0), 45, 1);  // 0.6 m
+  EXPECT_LE(costs.at(7, 0), 1);        // 0.7 m
+  EXPECT_EQ(costs.at(8, 0), 0);
+  EXPECT_EQ(costs.at(14, 0), 0);
+  EXPECT_EQ(costs.at(15, 0), dbcm::kLethal);
+  EXPECT_EQ(costs.at(18, 0), 0);
+
+  // Cost 0 turns the band off; another geometry is rejected.
+  Grid untouched(20, 1, 0.1, 0.0, 0.0, std::int8_t{0});
+  dbcm::ZoneClearanceParams off;
+  off.cost = 0;
+  dbcm::apply_zone_clearance(untouched, zones, dbcm::kDefaultAllowedZones, off);
+  EXPECT_EQ(untouched.at(1, 0), 0);
+  EXPECT_THROW(
+    dbcm::apply_zone_clearance(untouched, Grid(20, 2, 0.1, 0.0, 0.0, std::int8_t{3}), {3}, {}), std::invalid_argument);
+}

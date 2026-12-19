@@ -63,6 +63,32 @@ inline const std::vector<int> kDefaultAllowedZones{3, 4, 6, 10};
 /// same_geometry(costs, zones).
 void apply_zones(Grid & costs, const Grid & zones, const std::vector<int> & allowed);
 
+/// Zone clearance (delivery_bot_core#85): an extra soft cost next to forbidden zone cells, on top of the inflation.
+/// The planner samples the costmap at the footprint centroid, so the distances are those of the centroid. The
+/// inflation alone rises only slowly where the padded footprint's side reaches the border (about 35 at the 0.32 m
+/// half-width), less than a path that follows the middle of a curved sidewalk pays in steering, so smoothed paths
+/// grazed the border. This band makes the last 0.15 m expensive. It stays <= 99 (never lethal), so narrow sidewalks
+/// and crosswalks stay plannable, only at a higher cost.
+struct ZoneClearanceParams
+{
+  int cost{90};               // cost up to full_distance (0: no band)
+  double full_distance{0.5};  // m from the nearest forbidden zone cell centre
+  double radius{0.7};         // m, the cost falls linearly to 0 here
+
+  /// Throws std::invalid_argument unless 0 <= cost <= 99 and 0 <= full_distance < radius (finite).
+  void validate() const;
+};
+
+/// The zone clearance cost at `distance` (m) from the nearest forbidden zone cell centre: `cost` up to full_distance,
+/// then linear (rounded up) down to 0 at the radius. Monotonically non-increasing.
+[[nodiscard]] std::int8_t zone_clearance_cost(double distance, const ZoneClearanceParams & params);
+
+/// Writes the zone clearance band of the forbidden zone cells of `zones` into `costs` by maximum (forbidden as in
+/// apply_zones). Cells further than the radius are untouched. Throws std::invalid_argument unless
+/// same_geometry(costs, zones).
+void apply_zone_clearance(
+  Grid & costs, const Grid & zones, const std::vector<int> & allowed, const ZoneClearanceParams & params);
+
 /// Classifies one observed occupancy value like the static layer.
 [[nodiscard]] inline std::int8_t classify(std::int8_t value, int occupied_threshold)
 {
