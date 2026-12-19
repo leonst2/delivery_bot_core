@@ -81,8 +81,9 @@ halts when no step is ready (#68). The mission manager (#22, multi-stop routes) 
     model isn't reachable from Python), so the predicted arc is the step's own poses with a margin for the tracking
     error: the unpadded footprint grown by `zones.step_margin`, sampled so that no footprint point moves more than
     5 cm between samples and grown by another 2.5 cm, so the swept area is covered (as `delivery_bot_collision`'s
-    swept check). Cells the footprint already touches at the step's start are exempt, so a robot that stands on a
-    forbidden cell can leave it. If the footprint touches any other forbidden cell, the step isn't driven: the state
+    swept check). If the footprint already touches forbidden cells at the step's start, the forbidden cells under it
+    grown by `zones.escape_band` are exempt, so a robot that stands on a forbidden cell (or lies a few cm over a
+    border after a step along it) can leave it; the planner's start escape exempts the same cells. If the footprint touches any other forbidden cell, the step isn't driven: the state
     goes back to HALT (`step leaves the allowed zones (n/N): zone 2 at (x, y), s m into the step`), the next plan
     counts as a replan with reason `step leaves the allowed zones` (also when the planner keeps its route), and the
     goal fails with `ERROR_NO_PATH` after `max_replan_failures` rejected steps in a row. A step that passes resets
@@ -132,6 +133,7 @@ halts when no step is ready (#68). The mission manager (#22, multi-stop routes) 
 | `zones.allowed` | `[3, 4, 6, 10]` | zone codes the robot may drive on; `common.yaml` keeps it equal to the costmap's and the planner's (`test_params.py`) |
 | `zones.goal_snap_radius` | 5.0 m | how far a goal in a forbidden zone may move |
 | `zones.step_margin` | 0.025 m | tracking error allowance around the unpadded footprint in the step check (plus 2.5 cm for the sampling) |
+| `zones.escape_band` | 0.1 m | a step from a pose on forbidden cells may touch the forbidden cells this close around it; keep it equal to the planner's `start_escape.band` |
 | `zones_topic`, `coarse_zones_topic` | `/map/zones`, `/map/zones/coarse` | empty: not subscribed |
 | `map_frame`, `base_frame` | `map`, `base_link` | |
 | `input_warn_after`, `tick_rate` | 2.0 s, 20 Hz | |

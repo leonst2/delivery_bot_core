@@ -223,6 +223,7 @@ class Executive(Node):
             zones_allowed=tuple(p('zones.allowed', list(d.zones_allowed))),
             goal_snap_radius=p('zones.goal_snap_radius', d.goal_snap_radius),
             zone_step_margin=p('zones.step_margin', d.zone_step_margin),
+            zone_escape_band=p('zones.escape_band', d.zone_escape_band),
         )
 
     # ---- time --------------------------------------------------------------------------------------------------

@@ -18,13 +18,15 @@ metrics and the step segmentation the executive uses (Python module `delivery_bo
 | `map_topic` (default `/costmap/global`) | `nav_msgs/OccupancyGrid`, transient-local | in | The costmap (#14) once it exists; set `map_topic: /map` to plan on the static map. Origin yaw must be 0. |
 | `coarse_map_topic` (default `/map/coarse`) | `nav_msgs/OccupancyGrid`, transient-local | in | A chunked map's whole area at 0.25 m (delivery_bot_core#73), for goals outside the `map_topic` window (see Algorithm). Width 0: no coarse map. Empty parameter: not subscribed. |
 | `coarse_zones_topic` (default `/map/zones/coarse`) | `nav_msgs/OccupancyGrid`, transient-local | in | The coarse map's zone layer (delivery_bot_core#65): zone codes outside `zones.allowed` are lethal in the coarse costs. Width 0: no zones. Empty parameter (or no `coarse_map_topic`): not subscribed. |
+| `zones_topic` (default `/map/zones`) | `nav_msgs/OccupancyGrid`, transient-local | in | The zone window (delivery_bot_core#65), the costmap's geometry: tells forbidden zone cells from obstacles at the start (see Start escape). Width 0: none. Empty parameter: not subscribed. |
 | `/tf`, `/tf_static` | `tf2_msgs/TFMessage` | in | Only for starts with an empty `frame_id`: `map → … → base_link`, latest transforms. |
 | `/plan` | `nav_msgs/Path` (`map`), transient-local | out | Every successful result, as in the result (see Paths). |
 | `/heartbeat` | `delivery_bot_interfaces/Heartbeat` | out | 4 Hz on the steady clock. OK, also without a map (detail says so); WARN if a map was rejected. |
 
 **Goals:** `start` with an empty `frame_id` means the current pose; otherwise `start` and `goal` must be in `map`
 (else `ERROR_INVALID_START` / `ERROR_INVALID_GOAL`). `time_limit` ≤ 0 uses `default_time_limit`. Errors:
-`ERROR_INVALID_START` / `ERROR_INVALID_GOAL` (in collision, off the map, wrong frame, no TF), `ERROR_NO_PATH` (no
+`ERROR_INVALID_START` / `ERROR_INVALID_GOAL` (in collision, except a start on forbidden zone cells only, see Start escape;
+off the map, wrong frame, no TF), `ERROR_NO_PATH` (no
 path, or no map received yet), `ERROR_TIMEOUT`. A cancelled goal ends as canceled.
 
 **Paths:** every found path is smoothed, validated and resampled (see Post-processing). `nav_msgs/Path` has no driving
@@ -126,6 +128,18 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   crosswalks stay open at 0.25 m. If the allowed zones don't connect start and goal, the result is `ERROR_NO_PATH`.
   The executive also moves goals out of forbidden zones before it plans, and checks every step against the zone
   layer before the robot drives it (delivery_bot_core#66, see its README).
+- **Start escape:** paths may graze a zone border with the padded footprint, so after a step with a few cm of tracking
+  error the padded footprint can overlap forbidden zone cells: the start is in collision and every replan would fail
+  with `ERROR_INVALID_START`. If every obstacle cell under the start's footprint is a forbidden zone cell on
+  `zones_topic` (and the footprint stays inside the map), the search runs once with the forbidden zone cells under
+  the footprint grown by `start_escape.band` lowered to the highest non-lethal cost: the robot can leave them, also
+  along a border it lies over (every motion along it touches new cells of the same row, so exempting only the touched
+  cells isn't enough), but they stay expensive and no other zone cell opens. The log names the start and the cells
+  (`PlanPath: start (x, y, yaw) on N forbidden zone cell(s), first at (x, y) cost 100 zone 8: start escape ...`).
+  A start on any other obstacle, outside the map or without a matching zone window stays `ERROR_INVALID_START`, and
+  the log says why (`PlanPath: invalid start (x, y, yaw): the footprint overlaps 1 obstacle cell(s), first at ...`).
+  The escape builds a second collision checker for the window (about 0.2 s for 3000 × 3000 cells), only for such
+  starts. The executive's step check exempts the same cells (`zones.escape_band`, keep it equal).
 
 ## Post-processing
 
@@ -176,6 +190,8 @@ Hybrid-A* over (x, y, heading bin, driving direction):
 | `route_guide.block_radius` | 2.0 m | radius of the disk of route cells blocked around that passage (at least the coarse cell diagonal) |
 | `route_guide.max_blocked` | 8 | disks the node keeps per goal (the oldest go first) |
 | `zones.allowed` | `[3, 4, 6, 10]` | zone codes the robot may drive on (sidewalk, marked crosswalk, traffic island, bridge sidewalk); keep it equal to the costmap's `zones.allowed` |
+| `zones_topic` | `/map/zones` | zone window for the start escape; empty: none (a start on lethal cells is invalid) |
+| `start_escape.band` | 0.1 m | a start on forbidden zone cells may leave the zone cells this close around its footprint; keep it equal to the executive's `zones.escape_band` |
 
 ## Tests and tuning
 

@@ -260,6 +260,42 @@ TEST(CollisionChecker, TouchingIsNotACollision)
   EXPECT_FALSE(checker.in_collision({1.05, 0.9, 0.0}));  // top edge at y = 1.0
 }
 
+TEST(CollisionChecker, ContactsListTheOverlappedObstacleCells)
+{
+  dbc::Grid grid(30, 30, 0.1, 0.0, 0.0, std::int8_t{0});
+  grid.set(20, 15, 100);  // [2.0, 2.1] x [1.5, 1.6]
+  grid.set(19, 14, 100);  // [1.9, 2.0] x [1.4, 1.5]
+  grid.set(5, 5, 100);    // far away
+  const auto fp = dbc::Footprint::rectangle(-0.2, 0.2, -0.1, 0.1);
+  const dbc::CollisionChecker checker(grid, fp, {{65, dbc::UnknownPolicy::kLethal}, 3, 0.05});
+  EXPECT_TRUE(checker.contacts({1.0, 1.0, 0.0}).empty());
+  // Both cells, row by row from the bottom; the robot stays inside the map.
+  const dbc::Contacts both = checker.contacts({2.0, 1.5, 0.0});
+  ASSERT_EQ(both.cells.size(), 2U);
+  EXPECT_EQ(both.cells[0].x, 19);
+  EXPECT_EQ(both.cells[0].y, 14);
+  EXPECT_EQ(both.cells[1].x, 20);
+  EXPECT_EQ(both.cells[1].y, 15);
+  EXPECT_FALSE(both.outside);
+  // Outside the map: no cell, but the border counts.
+  const dbc::Contacts out = checker.contacts({2.85, 0.5, 0.0});
+  EXPECT_TRUE(out.cells.empty());
+  EXPECT_TRUE(out.outside);
+  // Grown by 0.1 m the footprint also reaches the cell at x [2.3, 2.4] (its front edge moves from 2.2 to 2.3 + ...).
+  grid.set(23, 15, 100);
+  const dbc::CollisionChecker with_third(grid, fp, {{65, dbc::UnknownPolicy::kLethal}, 3, 0.05});
+  EXPECT_EQ(with_third.contacts({2.0, 1.5, 0.0}).cells.size(), 2U);
+  EXPECT_EQ(with_third.contacts({2.0, 1.5, 0.0}, 0.11).cells.size(), 3U);
+  // Empty exactly when in_collision is false.
+  dbc::test::Random rng(402);
+  const dbc::Grid random = rng.grid(30, 30, 0.1, 0.03, 0.01);
+  const dbc::CollisionChecker random_checker(random, dbc::FootprintParams{}.make(), {});
+  for (int i = 0; i < 2000; ++i) {
+    const dbg::Pose2 pose = rng.pose_in(random, 0.5);
+    EXPECT_EQ(random_checker.contacts(pose).empty(), !random_checker.in_collision(pose));
+  }
+}
+
 TEST(CollisionChecker, PaddingIsMonotone)
 {
   dbc::test::Random rng(402);

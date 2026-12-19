@@ -53,6 +53,9 @@ private:
   void on_coarse_map(const nav_msgs::msg::OccupancyGrid & map);
   /// /map/zones/coarse (delivery_bot_core#65): the coarse map's zone layer; forbidden zones are lethal in its costs.
   void on_coarse_zones(const nav_msgs::msg::OccupancyGrid & zones);
+  /// /map/zones (delivery_bot_core#65): the zone window, the costmap's geometry; tells zone cells from obstacles at
+  /// the start.
+  void on_zones(const nav_msgs::msg::OccupancyGrid & zones);
   /// Recomputes coarse_costs_ from `map` (the newest coarse map) and coarse_zones_, if their geometries match.
   void update_coarse_costs(const delivery_bot_collision::Grid & map);
   void on_tf(const tf2_msgs::msg::TFMessage & message);
@@ -62,6 +65,7 @@ private:
   {
     std::shared_ptr<HybridAStar> planner;
     std::shared_ptr<const delivery_bot_collision::Grid> coarse;  // coarse map costs, or null
+    std::shared_ptr<const delivery_bot_collision::Grid> zones;   // the zone window, or null
     std::optional<delivery_bot_geometry::Pose2> start;
     std::optional<delivery_bot_geometry::Path> previous_path;
     std::vector<delivery_bot_geometry::Pose2> previous_route;  // the route guide after previous_path, if any
@@ -78,6 +82,9 @@ private:
 
   [[nodiscard]] Snapshot snapshot(const PlanPath::Goal & goal);
   [[nodiscard]] std::uint8_t check_request(const Snapshot & snap, const PlanPath::Goal & goal) const;
+  /// A start on forbidden zone cells only (see start_escape.hpp) gets a planner with those cells exempt; false (and
+  /// a log line naming the cells) for a start on any other obstacle.
+  [[nodiscard]] bool escape_start(Snapshot & snap) const;
   /// The reused previous path (`replan_reason` empty) or a fresh search (`replan_reason` says why). `used` is the
   /// planner whose map the result was found on: the fine window's, or the coarse map's. `route` is the route guide
   /// after the (kinematic) result to a goal outside the window, empty if the result reaches the goal. `blocks` says how
@@ -105,6 +112,7 @@ private:
   std::string base_frame_;
   double default_time_limit_{1.0};
   double path_resolution_{0.05};
+  double escape_band_{0.1};  // m, start escape (start_escape.hpp)
   PlannerParams planner_params_;
   bool smooth_enabled_{true};
   bool viz_{false};  // debug markers, off on the robot
@@ -117,6 +125,7 @@ private:
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_subscription_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr coarse_subscription_;        // null without a topic
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr coarse_zones_subscription_;  // null without a topic
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr zones_subscription_;         // null without a topic
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_subscription_;
   rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_static_subscription_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr plan_publisher_;
@@ -132,6 +141,7 @@ private:
   std::mutex state_mutex_;                                            // guards everything below
   std::shared_ptr<HybridAStar> planner_;                              // rebuilt for every new map
   std::shared_ptr<const delivery_bot_collision::Grid> coarse_costs_;  // /map/coarse costs, null without one
+  std::shared_ptr<const delivery_bot_collision::Grid> zones_;         // the newest /map/zones, null without one
 
   std::string map_status_{"no map received yet"};
   bool map_problem_{false};

@@ -23,6 +23,7 @@
 #include "delivery_bot_planner/path_metrics.hpp"
 #include "delivery_bot_planner/replan.hpp"
 #include "delivery_bot_planner/resample.hpp"
+#include "delivery_bot_planner/start_escape.hpp"
 
 namespace delivery_bot_planner
 {
@@ -52,10 +53,16 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
   const std::string coarse_topic = declare_parameter("coarse_map_topic", std::string("/map/coarse"));
   // Its zone layer (delivery_bot_core#65); empty: the coarse costs have no zones.
   const std::string coarse_zones_topic = declare_parameter("coarse_zones_topic", std::string("/map/zones/coarse"));
+  // The zone window (delivery_bot_core#65), the costmap's geometry: a start on forbidden zone cells only is escaped.
+  // Empty: every lethal cell at the start counts as an obstacle.
+  const std::string zones_topic = declare_parameter("zones_topic", std::string("/map/zones"));
   map_frame_ = declare_parameter("map_frame", std::string("map"));
   base_frame_ = declare_parameter("base_frame", std::string("base_link"));
   default_time_limit_ = declare_parameter("default_time_limit", 1.0);
   path_resolution_ = declare_parameter("path_resolution", 0.05);
+  // A start on forbidden zone cells may leave the zone cells within this band (m) of its footprint; keep it equal to
+  // the executive's zones.escape_band.
+  escape_band_ = std::max(0.0, declare_parameter("start_escape.band", escape_band_));
   const double heartbeat_period = declare_parameter("heartbeat_period", 0.25);
 
   footprint_params_.x_min = declare_parameter("footprint.x_min", footprint_params_.x_min);
@@ -137,6 +144,10 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
   if (!coarse_topic.empty() && !coarse_zones_topic.empty()) {
     coarse_zones_subscription_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
       coarse_zones_topic, latched, [this](const nav_msgs::msg::OccupancyGrid & zones) { on_coarse_zones(zones); });
+  }
+  if (!zones_topic.empty()) {
+    zones_subscription_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+      zones_topic, latched, [this](const nav_msgs::msg::OccupancyGrid & zones) { on_zones(zones); });
   }
   tf_subscription_ = create_subscription<tf2_msgs::msg::TFMessage>(
     "/tf", rclcpp::QoS(100), [this](const tf2_msgs::msg::TFMessage & message) { on_tf(message); });
@@ -252,6 +263,26 @@ void PlannerNode::on_coarse_zones(const nav_msgs::msg::OccupancyGrid & zones)
   } catch (const std::exception & e) {
     RCLCPP_WARN(get_logger(), "coarse zones rejected: %s", e.what());
   }
+}
+
+void PlannerNode::on_zones(const nav_msgs::msg::OccupancyGrid & zones)
+{
+  std::shared_ptr<const dbc::Grid> grid;
+  try {
+    if (zones.info.width > 0 && zones.info.height > 0) {
+      auto parsed = to_grid(zones);
+      if (!parsed) {
+        RCLCPP_WARN(get_logger(), "zones rejected: origin yaw must be 0");
+        return;
+      }
+      grid = std::make_shared<const dbc::Grid>(std::move(*parsed));
+    }
+  } catch (const std::exception & e) {
+    RCLCPP_WARN(get_logger(), "zones rejected: %s", e.what());
+    return;
+  }
+  const std::lock_guard<std::mutex> lock(state_mutex_);
+  zones_ = std::move(grid);  // null: the map has no zone layer (any more)
 }
 
 void PlannerNode::update_coarse_costs(const dbc::Grid & map)
@@ -444,6 +475,7 @@ PlannerNode::Snapshot PlannerNode::snapshot(const PlanPath::Goal & goal)
   Snapshot snap;
   snap.planner = planner_;
   snap.coarse = coarse_costs_;
+  snap.zones = zones_;
   snap.previous_path = last_path_;
   snap.previous_route = last_route_;
   snap.previous_goal = last_goal_;
@@ -472,6 +504,36 @@ std::uint8_t PlannerNode::check_request(const Snapshot & snap, const PlanPath::G
     return PlanPath::Result::ERROR_INVALID_GOAL;
   }
   return PlanPath::Result::ERROR_NONE;
+}
+
+bool PlannerNode::escape_start(Snapshot & snap) const
+{
+  if (!snap.start) {
+    return false;  // check_request has reported it
+  }
+  const dbg::Pose2 start = *snap.start;
+  const dbc::CollisionChecker & checker = snap.planner->checker();
+  if (!checker.in_collision(start)) {
+    return true;
+  }
+  const StartContact contact = classify_start(checker, start, snap.zones.get(), coarse_params_.zones_allowed);
+  const std::string what = describe(contact, checker.grid(), snap.zones.get());
+  const double yaw = start.yaw * 180.0 / dbg::kPi;
+  if (!contact.escapable()) {
+    RCLCPP_WARN(
+      get_logger(), "PlanPath: invalid start (%.3f, %.3f, %.1f deg): the footprint overlaps %s", start.x, start.y, yaw,
+      what.c_str());
+    return false;
+  }
+  // The robot stands (with its padding) on forbidden zone cells, e.g. a few cm over a border after a step along it:
+  // this search may leave them. Paths still can't cross any other zone cell.
+  RCLCPP_INFO(
+    get_logger(), "PlanPath: start (%.3f, %.3f, %.1f deg) on %s: start escape, the zone cells within %.2f m exempt",
+    start.x, start.y, yaw, what.c_str(), escape_band_);
+  const std::vector<dbc::CellIndex> exempt =
+    escape_cells(checker, start, snap.zones.get(), coarse_params_.zones_allowed, escape_band_);
+  snap.planner = std::make_shared<HybridAStar>(exempt_cells(checker, exempt), snap.planner->params());
+  return true;
 }
 
 PlanResult PlannerNode::search(
@@ -596,6 +658,10 @@ void PlannerNode::execute(const std::shared_ptr<GoalHandle> & goal_handle)
   Snapshot snap = snapshot(*goal);
   if (const std::uint8_t error = check_request(snap, *goal); error != PlanPath::Result::ERROR_NONE) {
     finish(error);
+    return;
+  }
+  if (!escape_start(snap)) {
+    finish(PlanPath::Result::ERROR_INVALID_START);
     return;
   }
   const dbg::Pose2 target = to_pose(goal->goal.pose);

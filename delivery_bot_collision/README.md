@@ -36,7 +36,7 @@ obstacle cell (touching doesn't count), or, when unknown is lethal, if the footp
 | `distance_field.hpp` | `compute_distance_field`: exact Euclidean distance from every cell centre to the nearest obstacle cell centre (Felzenszwalb–Huttenlocher, O(cells)). With unknown lethal, the outside of the map counts as obstacle too. |
 | `footprint.hpp` | `Footprint` (convex polygon in base_link): `rectangle`, `padded` (mitred), `inscribed_radius`, `circumscribed_radius`, `circle_cover`; `FootprintParams` |
 | `inflation.hpp` | `inflation_cost(distance)`, `inflate(grid, field)` → costs 0 … 100, unknown −1 (the `/costmap/*` contract) |
-| `collision_checker.hpp` | `CollisionChecker`: `in_collision(pose)`, `clearance_lower_bound(pose)`, `segment_in_collision(start, segment)`, `path_in_collision(path)` |
+| `collision_checker.hpp` | `CollisionChecker`: `in_collision(pose)`, `contacts(pose, grow)` (the obstacle cells a footprint overlaps, for diagnosis and the planner's start escape), `clearance_lower_bound(pose)`, `segment_in_collision(start, segment)`, `path_in_collision(path)` |
 
 ### Footprint
 

@@ -121,6 +121,7 @@ protected:
       {{"map_topic", std::string("/test/map")},
        {"coarse_map_topic", std::string("/test/map/coarse")},
        {"coarse_zones_topic", std::string("/test/map/zones/coarse")},
+       {"zones_topic", std::string("/test/map/zones")},
        {"default_time_limit", 5.0},
        {"route_guide.block_radius", 1.2},  // the corridors of the reroute test are close together
        {"viz", viz()}});
@@ -131,6 +132,7 @@ protected:
     coarse_publisher_ = helper_->create_publisher<nav_msgs::msg::OccupancyGrid>("/test/map/coarse", latched);
     coarse_zones_publisher_ =
       helper_->create_publisher<nav_msgs::msg::OccupancyGrid>("/test/map/zones/coarse", latched);
+    zones_publisher_ = helper_->create_publisher<nav_msgs::msg::OccupancyGrid>("/test/map/zones", latched);
     tf_publisher_ = helper_->create_publisher<tf2_msgs::msg::TFMessage>("/tf", 100);
     plan_subscription_ = helper_->create_subscription<nav_msgs::msg::Path>(
       "/plan", latched, [this](const nav_msgs::msg::Path & path) { plans_received_ += path.poses.empty() ? 0 : 1; });
@@ -185,6 +187,7 @@ protected:
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr map_publisher_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr coarse_publisher_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr coarse_zones_publisher_;
+  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr zones_publisher_;
   rclcpp::Publisher<tf2_msgs::msg::TFMessage>::SharedPtr tf_publisher_;
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr plan_subscription_;
   rclcpp::Subscription<delivery_bot_interfaces::msg::Heartbeat>::SharedPtr heartbeat_subscription_;
@@ -475,6 +478,51 @@ TEST_F(PlannerNodeTest, RoutesOutsideTheWindowStayOnAllowedZones)  // NOLINT(rea
     top = std::max(top, p.pose.position.y);
   }
   EXPECT_LT(top, 12.0);  // no detour to the crosswalk
+}
+
+// A start whose padded footprint ended a few cm over a forbidden zone border (tracking error after a step along it):
+// escaped with the zone window, an invalid start without it or on an obstacle.
+TEST_F(PlannerNodeTest, EscapesAStartOnForbiddenZoneCells)  // NOLINT(readability-function-cognitive-complexity)
+{
+  nav_msgs::msg::OccupancyGrid fine = map();
+  nav_msgs::msg::OccupancyGrid zones = fine;
+  for (std::size_t y = 0; y < 200; ++y) {
+    for (std::size_t x = 0; x < 200; ++x) {
+      const bool meadow = y >= 120;  // y >= 12 m: forbidden (8), lethal in the costmap
+      zones.data[y * 200 + x] = meadow ? 8 : 3;
+      if (meadow) {
+        fine.data[y * 200 + x] = 100;
+      }
+    }
+  }
+  publish_map_and_wait(fine);
+  PlanPath::Goal goal;
+  goal.start = pose("map", 5.0, 12.0 - 0.30, 0.0);  // the padding (0.32 m) reaches 2 cm over y = 12 m
+  goal.goal = pose("map", 15.0, 6.0, 0.0);
+  const auto without_zones = plan(goal);
+  EXPECT_EQ(without_zones.code, rclcpp_action::ResultCode::ABORTED);
+  EXPECT_EQ(without_zones.result->error_code, PlanPath::Result::ERROR_INVALID_START);
+
+  zones_publisher_->publish(zones);
+  std::this_thread::sleep_for(300ms);
+  const auto escaped = plan(goal);
+  ASSERT_EQ(escaped.code, rclcpp_action::ResultCode::SUCCEEDED);
+  ASSERT_FALSE(escaped.result->path.poses.empty());
+  double top = 0.0;
+  for (std::size_t i = 10; i < escaped.result->path.poses.size(); ++i) {  // after the first 0.5 m
+    top = std::max(top, escaped.result->path.poses[i].pose.position.y);
+  }
+  EXPECT_LT(top, 12.0 - 0.32);  // off the meadow with the padding
+
+  // A pole on the sidewalk under the footprint: that is an obstacle, not a zone.
+  fine.data[std::size_t{116} * 200 + 52] = 100;  // [5.2, 5.3] x [11.6, 11.7]
+  map_publisher_->publish(fine);
+  std::this_thread::sleep_for(300ms);
+  const auto pole = plan(goal);
+  EXPECT_EQ(pole.code, rclcpp_action::ResultCode::ABORTED);
+  EXPECT_EQ(pole.result->error_code, PlanPath::Result::ERROR_INVALID_START);
+  zones_publisher_->publish(nav_msgs::msg::OccupancyGrid());
+  std::this_thread::sleep_for(100ms);
 }
 
 // delivery_bot_core#77: every subgoal on the short way fails, so the route guide blocks its right-angle turn and takes
