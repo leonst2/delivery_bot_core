@@ -3,7 +3,7 @@
 //! spread apart (at a grazing angle, points on a cyclist 11 m away are 0.6 m apart). The result depends only on the
 //! set of points, not on their order.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cluster {
@@ -52,6 +52,11 @@ impl Tolerance {
 }
 
 /// Clusters of `points` in the order of their first point. Sorts the points first.
+///
+/// The points are binned into square cells with a diagonal of `base`, so all points of one cell are connected
+/// without comparing them. Two neighbouring cells are compared point by point only until the first close pair
+/// joins them, or not at all when they are already joined. The clusters are the connected components, so this is
+/// the same result as comparing every pair, at a fraction of the cost for dense clouds (stereo).
 pub fn euclidean_clusters(points: &[[f64; 2]], tolerance: Tolerance) -> Vec<Cluster> {
     let mut points = points.to_vec();
     sort_points(&mut points);
@@ -59,37 +64,26 @@ pub fn euclidean_clusters(points: &[[f64; 2]], tolerance: Tolerance) -> Vec<Clus
         .iter()
         .map(|p| (p[0] - tolerance.sensor[0]).hypot(p[1] - tolerance.sensor[1]))
         .collect();
-    // Grid cells as large as the largest allowed gap, so every neighbour lies in the 3 x 3 cells around a point.
-    let cell_size = tolerance.at(ranges.iter().copied().fold(0.0, f64::max));
-    let cell = |p: &[f64; 2]| {
-        (
-            (p[0] / cell_size).floor() as i64,
-            (p[1] / cell_size).floor() as i64,
-        )
+    let largest_gap = tolerance.at(ranges.iter().copied().fold(0.0, f64::max));
+    // Without a positive base gap the cells are as large as the largest gap and their points are compared too.
+    let within_cell_connected = tolerance.base > 0.0;
+    // Slightly smaller than the exact size, so rounding can't put two points just over `base` apart in one cell.
+    let cell_size = if within_cell_connected {
+        tolerance.base / std::f64::consts::SQRT_2 * (1.0 - 1e-9)
+    } else {
+        largest_gap
     };
-    // HashMap only for lookups: its iteration order never reaches the result.
-    let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     let mut parent: Vec<usize> = (0..points.len()).collect();
-    for (i, p) in points.iter().enumerate() {
-        let (cx, cy) = cell(p);
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                let Some(neighbours) = grid.get(&(cx + dx, cy + dy)) else {
-                    continue;
-                };
-                for &j in neighbours {
-                    let q = points[j];
-                    let gap = tolerance.at(ranges[i].max(ranges[j]));
-                    if (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) <= gap * gap {
-                        // The smaller index becomes the root, so roots are the first point of each cluster.
-                        let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
-                        let (root, child) = (ri.min(rj), ri.max(rj));
-                        parent[child] = root;
-                    }
-                }
-            }
-        }
-        grid.entry((cx, cy)).or_default().push(i);
+    if cell_size > 0.0 && cell_size.is_finite() {
+        connect_close_points(
+            &points,
+            &ranges,
+            tolerance,
+            cell_size,
+            largest_gap,
+            within_cell_connected,
+            &mut parent,
+        );
     }
     let mut groups: BTreeMap<usize, Vec<[f64; 2]>> = BTreeMap::new();
     for (i, point) in points.iter().enumerate() {
@@ -97,6 +91,112 @@ pub fn euclidean_clusters(points: &[[f64; 2]], tolerance: Tolerance) -> Vec<Clus
         groups.entry(root).or_default().push(*point);
     }
     groups.into_values().map(cluster_stats).collect()
+}
+
+/// Joins `a` and `b`. The smaller index becomes the root, so roots are the first point of each cluster.
+fn union(parent: &mut [usize], a: usize, b: usize) {
+    let (ra, rb) = (find(parent, a), find(parent, b));
+    parent[ra.max(rb)] = ra.min(rb);
+}
+
+struct Cell {
+    /// Point indices in ascending order.
+    points: Vec<usize>,
+    /// Largest range of its points from the sensor.
+    max_range: f64,
+}
+
+fn connect_close_points(
+    points: &[[f64; 2]],
+    ranges: &[f64],
+    tolerance: Tolerance,
+    cell_size: f64,
+    largest_gap: f64,
+    within_cell_connected: bool,
+    parent: &mut [usize],
+) {
+    let close = |i: usize, j: usize| {
+        let gap = tolerance.at(ranges[i].max(ranges[j]));
+        let (p, q) = (points[i], points[j]);
+        (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) <= gap * gap
+    };
+    // BTreeMap: cells are visited in a fixed order (the components do not depend on it anyway).
+    let mut cells: BTreeMap<(i64, i64), Cell> = BTreeMap::new();
+    for (i, p) in points.iter().enumerate() {
+        let key = (
+            (p[0] / cell_size).floor() as i64,
+            (p[1] / cell_size).floor() as i64,
+        );
+        let cell = cells.entry(key).or_insert(Cell {
+            points: Vec::new(),
+            max_range: 0.0,
+        });
+        cell.points.push(i);
+        cell.max_range = cell.max_range.max(ranges[i]);
+    }
+    // Cells farther apart than `reach` along an axis are more than the largest gap apart (one cell spare for
+    // rounding).
+    let reach = (largest_gap / cell_size).floor() as i64 + 1;
+    // Half of the neighbourhood (each unordered pair of cells once), nearest offsets first.
+    let mut offsets: Vec<(i64, i64)> = (-reach..=reach)
+        .flat_map(|dx| (-reach..=reach).map(move |dy| (dx, dy)))
+        .filter(|&offset| offset > (0, 0))
+        .collect();
+    offsets.sort_by_key(|&(dx, dy)| (dx * dx + dy * dy, dx, dy));
+    for (key, cell) in &cells {
+        let first = cell.points[0];
+        if within_cell_connected {
+            for &i in &cell.points[1..] {
+                union(parent, first, i);
+            }
+        } else {
+            for (k, &i) in cell.points.iter().enumerate() {
+                for &j in &cell.points[k + 1..] {
+                    if close(i, j) {
+                        union(parent, i, j);
+                    }
+                }
+            }
+        }
+        for &(dx, dy) in &offsets {
+            let Some(other) = cells.get(&(key.0 + dx, key.1 + dy)) else {
+                continue;
+            };
+            // The nearest points of the two cells are at least about this far apart (shrunk for rounding).
+            let gx = (dx.abs() - 1).max(0) as f64 * cell_size * (1.0 - 1e-9);
+            let gy = (dy.abs() - 1).max(0) as f64 * cell_size * (1.0 - 1e-9);
+            let gap = tolerance.at(cell.max_range.max(other.max_range));
+            if gx * gx + gy * gy > gap * gap {
+                continue;
+            }
+            if within_cell_connected {
+                if find(parent, first) == find(parent, other.points[0]) {
+                    continue;
+                }
+                if let Some((i, j)) = first_close_pair(&cell.points, &other.points, close) {
+                    union(parent, i, j);
+                }
+            } else {
+                for &i in &cell.points {
+                    for &j in &other.points {
+                        if close(i, j) {
+                            union(parent, i, j);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn first_close_pair(
+    a: &[usize],
+    b: &[usize],
+    close: impl Fn(usize, usize) -> bool,
+) -> Option<(usize, usize)> {
+    a.iter()
+        .flat_map(|&i| b.iter().map(move |&j| (i, j)))
+        .find(|&(i, j)| close(i, j))
 }
 
 fn cluster_stats(points: Vec<[f64; 2]>) -> Cluster {
@@ -188,5 +288,113 @@ mod tests {
     #[test]
     fn handles_no_points() {
         assert!(euclidean_clusters(&[], Tolerance::fixed(0.35)).is_empty());
+    }
+
+    /// Every pair compared: the definition the grid version must match.
+    fn reference(points: &[[f64; 2]], tolerance: Tolerance) -> Vec<Cluster> {
+        let mut points = points.to_vec();
+        sort_points(&mut points);
+        let range = |p: &[f64; 2]| (p[0] - tolerance.sensor[0]).hypot(p[1] - tolerance.sensor[1]);
+        let mut parent: Vec<usize> = (0..points.len()).collect();
+        for i in 0..points.len() {
+            for j in i + 1..points.len() {
+                let gap = tolerance.at(range(&points[i]).max(range(&points[j])));
+                let (p, q) = (points[i], points[j]);
+                if (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) <= gap * gap {
+                    union(&mut parent, i, j);
+                }
+            }
+        }
+        let mut groups: BTreeMap<usize, Vec<[f64; 2]>> = BTreeMap::new();
+        for (i, point) in points.iter().enumerate() {
+            let root = find(&mut parent, i);
+            groups.entry(root).or_default().push(*point);
+        }
+        groups.into_values().map(cluster_stats).collect()
+    }
+
+    /// Fixed-seed linear congruential generator in [0, 1): repeatable test clouds without a random crate.
+    fn lcg(seed: u64) -> impl FnMut() -> f64 {
+        let mut state = seed;
+        move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// Dense blobs (stereo-like), sparse scatter and a gapped line, around a sensor away from the origin.
+    fn mixed_cloud(seed: u64) -> Vec<[f64; 2]> {
+        let mut next = lcg(seed);
+        let mut points = Vec::new();
+        for _ in 0..6 {
+            let (cx, cy, size) = (
+                100.0 + 20.0 * next(),
+                30.0 + 20.0 * next(),
+                0.2 + 1.5 * next(),
+            );
+            for _ in 0..150 {
+                points.push([cx + size * next(), cy + size * next()]);
+            }
+        }
+        for _ in 0..300 {
+            points.push([100.0 + 20.0 * next(), 30.0 + 20.0 * next()]);
+        }
+        for k in 0..40 {
+            points.push([105.0 + 0.3 * k as f64 + 0.25 * next(), 45.0]);
+        }
+        points
+    }
+
+    #[test]
+    fn matches_comparing_every_pair() {
+        let tolerances = [
+            Tolerance::fixed(0.35),
+            Tolerance {
+                sensor: [110.0, 40.0],
+                base: 0.35,
+                per_meter: 0.05,
+            },
+            Tolerance {
+                sensor: [100.0, 30.0],
+                base: 0.1,
+                per_meter: 0.08,
+            },
+            // No base gap: the fallback that compares points within a cell too.
+            Tolerance {
+                sensor: [110.0, 40.0],
+                base: 0.0,
+                per_meter: 0.05,
+            },
+        ];
+        for seed in 1..=5 {
+            let points = mixed_cloud(seed);
+            for tolerance in tolerances {
+                assert_eq!(
+                    euclidean_clusters(&points, tolerance),
+                    reference(&points, tolerance),
+                    "seed {seed}, {tolerance:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn points_exactly_one_gap_apart_join() {
+        // On the boundary in x, in y and diagonally, where the grid's cell arithmetic rounds.
+        let gap = 0.35;
+        let d = gap / std::f64::consts::SQRT_2;
+        for pair in [
+            [[0.0, 0.0], [gap, 0.0]],
+            [[1.0, -2.0], [1.0, -2.0 + gap]],
+            [[3.0, 3.0], [3.0 + d, 3.0 + d]],
+        ] {
+            let tolerance = Tolerance::fixed(gap);
+            assert_eq!(
+                euclidean_clusters(&pair, tolerance),
+                reference(&pair, tolerance)
+            );
+        }
     }
 }

@@ -28,13 +28,21 @@ The algorithms are a ROS-free library (`src/lib.rs`), so `cargo test` covers the
 The optional clouds are buffered and processed in stamp order before the next LiDAR cloud, so the order in which
 callbacks run never changes the output.
 
+The callbacks only store messages; a worker thread does the processing (the map conversion too). rclrs takes every
+message off its DDS queue at once and queues the callbacks without a bound, so the `keep_last` depths limit nothing: a
+cycle slower than the LiDAR would make `/tracked_obstacles` fall ever further behind and the costmap's update
+barrier time out. Now only the newest LiDAR cloud waits. When the worker falls behind, the older clouds are skipped and
+the heartbeat warns (`skipped N /perception/points`), so the output lags by at most one cycle. The optional clouds
+are still all used, up to 64 and within 1 s of the LiDAR cloud.
+
 ## Algorithm
 
 1. **Points to map.** Look up the cloud frame's pose in `map` at the cloud's stamp (interpolated, up to 0.2 s past
    the newest transform). Without it the cloud is dropped and the heartbeat warns.
 2. **Filter.** Drop points beyond `max_range` and points within `static_margin` of an occupied map cell. Free,
    unknown and off-map space count as not static.
-3. **Cluster.** Euclidean clustering on a grid index. The allowed gap is `cluster_tolerance`, growing to
+3. **Cluster.** Euclidean clustering on a grid index (cells with a diagonal of `cluster_tolerance`, whose points are
+   joined without comparing them; neighbouring cells are compared only until one close pair joins them). The allowed gap is `cluster_tolerance`, growing to
    `cluster_tolerance_per_meter` × range farther out, because neighbouring rays spread apart (a cyclist 11 m away at
    a grazing angle has points 0.6 m apart). Clusters with fewer than `min_cluster_points` or longer than
    `max_cluster_extent` (walls) are dropped. Side-camera points are single detections.
