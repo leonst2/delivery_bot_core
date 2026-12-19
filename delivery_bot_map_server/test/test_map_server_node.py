@@ -248,3 +248,77 @@ def test_chunked_map_window_follows_the_robot(tmp_path):
         node.destroy_node()
         server.destroy_node()
         rclpy.shutdown()
+
+
+def test_zone_layer_is_published_with_the_window(tmp_path):
+    """delivery_bot_sim#108: /map/zones has /map's geometry, is published right before it and moves with it."""
+    from geometry_msgs.msg import TransformStamped
+    from test_chunked_map import N, write_map, zone
+    from tf2_msgs.msg import TFMessage
+
+    write_map(tmp_path / 'maps' / 'zoned', zones=True)
+    write_map(tmp_path / 'maps' / 'plain')
+    os.environ['ROS_DOMAIN_ID'] = '138'
+    rclpy.init(args=['--ros-args', '-p', f'maps_dir:={tmp_path / "maps"}', '-p', 'chunk_hysteresis:=0.4'])
+    server = MapServer()
+    node = Node('zone_map_test_client')
+    executor = SingleThreadedExecutor()
+    executor.add_node(server)
+    executor.add_node(node)
+    order = []  # topics in publication order
+    for publisher in (server._publisher, server._zones_publisher, server._zones_coarse_publisher):
+        def record(message, publish=publisher.publish, topic=publisher.topic_name):
+            order.append(topic)
+            publish(message)
+        publisher.publish = record
+    qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+    maps, zones, coarse_zones = [], [], []
+    subscriptions = [node.create_subscription(OccupancyGrid, '/map', maps.append, qos),
+                     node.create_subscription(OccupancyGrid, '/map/zones', zones.append, qos),
+                     node.create_subscription(OccupancyGrid, '/map/zones/coarse', coarse_zones.append, qos)]
+    tf = node.create_publisher(TFMessage, '/tf', 10)
+    client = node.create_client(LoadMap, '/load_map')
+
+    def request(name):
+        req = LoadMap.Request()
+        req.map_path = name
+        future = client.call_async(req)
+        spin_until(executor, future.done)
+        return future.result()
+
+    def same_geometry(a, b):
+        return ((a.info.width, a.info.height, a.info.resolution, a.info.origin.position.x, a.info.origin.position.y)
+                == (b.info.width, b.info.height, b.info.resolution, b.info.origin.position.x, b.info.origin.position.y))
+
+    try:
+        spin_until(executor, client.service_is_ready)
+        assert request('zoned').success
+        spin_until(executor, lambda: maps and zones and coarse_zones)
+        assert order == ['/map/zones/coarse', '/map/zones', '/map']
+        assert same_geometry(zones[-1], maps[-1])
+        assert (coarse_zones[-1].info.width, coarse_zones[-1].info.height) == (8, 6)
+        # Window centred on chunk (0, 1): its fine cells carry the chunk's zone code, row -1 (outside) is 0.
+        cells = np.array(zones[-1].data, dtype=np.int8).reshape(3 * N, 3 * N)
+        assert (cells[:N, :] == 0).all()
+        assert cells[N + 1, N + 1] == zone(0, 1)
+        assert cells[N + 1, 2 * N + 1] == zone(0, 2)
+        t = TransformStamped()
+        t.header.frame_id, t.child_frame_id = 'map', 'base_link'
+        t.transform.translation.x, t.transform.translation.y = 1.5, 2.5  # chunk (1, 2)
+        t.transform.rotation.w = 1.0
+        tf.publish(TFMessage(transforms=[t]))
+        spin_until(executor, lambda: len(maps) > 1 and len(zones) > 1)
+        assert order[-2:] == ['/map/zones', '/map']
+        assert same_geometry(zones[-1], maps[-1])
+        assert (maps[-1].info.origin.position.x, maps[-1].info.origin.position.y) == (-1.0, -1.0)
+        assert request('plain').success  # layers: []: the zone topics become empty
+        spin_until(executor, lambda: zones[-1].info.width == 0 and coarse_zones[-1].info.width == 0)
+        assert maps[-1].info.width == 3 * N
+        assert subscriptions
+    finally:
+        executor.remove_node(node)
+        executor.remove_node(server)
+        executor.shutdown(timeout_sec=0)
+        node.destroy_node()
+        server.destroy_node()
+        rclpy.shutdown()

@@ -8,3 +8,10 @@
 /planner:
   ros__parameters:
     occupied_threshold: 100
+    # Zone codes the robot may drive on (delivery_bot_core#65): sidewalk, marked crosswalk, traffic island, bridge
+    # sidewalk. Keep this list equal to the costmap's zones.allowed (test_params.py checks it).
+    zones.allowed: [3, 4, 6, 10]
+
+/costmap:
+  ros__parameters:
+    zones.allowed: [3, 4, 6, 10]  # keep equal to the planner's zones.allowed

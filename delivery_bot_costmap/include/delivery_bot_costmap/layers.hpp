@@ -49,6 +49,20 @@ struct PredictionParams
 /// Static layer: cells >= occupied_threshold become lethal, other known cells free, unknown stays unknown.
 Grid static_layer(const Grid & map, int occupied_threshold);
 
+/// Zone code "no data" of the zone layer (delivery_bot_sim#108): such cells don't change the costs.
+constexpr int kZoneNoData = 0;
+/// The default allowed zone codes: sidewalk, marked crosswalk, traffic island, bridge sidewalk.
+inline const std::vector<int> kDefaultAllowedZones{3, 4, 6, 10};
+
+/// True if both grids have the same size, resolution and origin (within 1e-6).
+[[nodiscard]] bool same_geometry(const Grid & a, const Grid & b);
+
+/// Zone layer (delivery_bot_core#65): every cell of `costs` whose zone code (cell of `zones`) is neither
+/// kZoneNoData nor in `allowed` becomes lethal, so routes stay on the allowed zones. Apply it before the inflation,
+/// so forbidden zones push paths to the middle of the allowed ones. Throws std::invalid_argument unless
+/// same_geometry(costs, zones).
+void apply_zones(Grid & costs, const Grid & zones, const std::vector<int> & allowed);
+
 /// Classifies one observed occupancy value like the static layer.
 [[nodiscard]] inline std::int8_t classify(std::int8_t value, int occupied_threshold)
 {

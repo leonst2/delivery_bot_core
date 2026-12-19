@@ -14,6 +14,7 @@ static map, the sensed obstacles and the predicted paths of tracked obstacles.
 | Name | Type | Direction | Notes |
 | --- | --- | --- | --- |
 | `/map` | `nav_msgs/OccupancyGrid` (transient-local) | in | static layer; origin yaw must be 0. With a chunked map (delivery_bot_core#73) it is the window around the robot, so `/costmap/global` covers only that window (150 × 150 m); a new window rebuilds the static layer and re-applies the newest observation and tracks, so the obstacle layer stays. |
+| `/map/zones` | `nav_msgs/OccupancyGrid` (transient-local) | in | zone layer (delivery_bot_core#65): zone codes with `/map`'s geometry, from the map server's zone layer. Width 0: none. Not subscribed with `zones.enabled: false` |
 | `/occupancy/local` | `nav_msgs/OccupancyGrid` (`map`) | in | obstacle layer, the newest rolling window (#13) |
 | `/tracked_obstacles` | `delivery_bot_interfaces/TrackedObstacleArray` (`map`) | in | prediction layer (#11) |
 | `/perception/points`, `/stereo/points` | `sensor_msgs/PointCloud2` | in | stamps only, for the update barrier (stereo with `stereo_enabled`) |
@@ -21,7 +22,7 @@ static map, the sensed obstacles and the predicted paths of tracked obstacles.
 | `/costmap/global` | `nav_msgs/OccupancyGrid` (`map`, transient-local) | out | the static map's geometry; read by the planner (#17) |
 | `/costmap/local` | `nav_msgs/OccupancyGrid` (`map`, transient-local) | out | `local_size` square around the robot, an exact cut-out of the global costmap |
 | `/costmap/update` | `std_srvs/Trigger` | service | rebuilds both costmaps, see below |
-| `/heartbeat` | `delivery_bot_interfaces/Heartbeat` | out | WARN for a rejected map or a failed update, otherwise OK (also without a robot pose) |
+| `/heartbeat` | `delivery_bot_interfaces/Heartbeat` | out | WARN for a rejected map, `/map/zones` not matching `/map`, or a failed update, otherwise OK (also without a robot pose) |
 
 ## Cost levels
 
@@ -30,14 +31,24 @@ static map, the sensed obstacles and the predicted paths of tracked obstacles.
 | Layer | Cost |
 | --- | --- |
 | Static | `/map` cells ≥ `occupied_threshold` → 100, other known cells → 0, unknown → −1 |
+| Zones | `/map/zones` cells whose code is neither 0 (no data) nor in `zones.allowed` → 100, before the inflation, so the inflation pushes paths to the middle of the allowed zones (sidewalks, crosswalks). Part of the static layer and its cache |
 | Obstacle | `/occupancy/local` cells ≥ `occupied_threshold` → 100, other known cells → 0. Free cells never clear another layer's obstacle. Outside the window only the static map counts |
 | Prediction, disc | 100 within `radius + k_sigma · σ_max` of a track (σ_max² = largest eigenvalue of its position covariance) |
 | Prediction, corridor | the same radius swept to `predicted_position`: `cost_start` at the track, falling linearly to `cost_end` at the prediction. Not for tracks slower than `stationary_speed` |
 | Inflation | around every lethal cell: ≤ 99, falling exponentially (`inflation.decay`) to 0 at `inflation.radius` (`delivery_bot_collision` inflation with inscribed radius 0) |
 
-Only real obstacles are lethal. The planner's footprint check decides about collisions, so `common.yaml` sets the
+Only real obstacles, and the forbidden zones, are lethal. The planner's footprint check decides about collisions, so `common.yaml` sets the
 planner's `occupied_threshold` to 100. Inflation and corridors only add path cost. When to wait for a crossing
 obstacle stays with the executive's yield check.
+
+### Zones (delivery_bot_core#65)
+
+The zone codes are delivery_bot_sim's (see the map server README): 3 sidewalk, 4 marked crosswalk, 6 traffic island
+and 10 bridge sidewalk are allowed by default; streets (2), unmarked crosswalks (5), buildings (11) and the rest are
+not. The zones apply only while `/map/zones` has `/map`'s geometry (origin, resolution, size). The map server publishes
+the zone window right before the map window, but they may arrive in either order: until the matching one arrives the
+previous costs stay (heartbeat WARN `waiting for /map/zones matching /map`), and the static layer is rebuilt once
+both match. A map without zone layer (no `/map/zones`, or width 0) has no zone costs.
 
 ## `/costmap/update`
 
@@ -72,6 +83,7 @@ outside CI. A window switch costs the static layer once (`GlobalUpdateOfAChunked
 | Parameter | Default | Meaning |
 | --- | --- | --- |
 | `occupied_threshold` | `65` | map and occupancy values ≥ this are obstacles |
+| `zones.enabled`, `zones.allowed` | `true`, `[3, 4, 6, 10]` | subscribe `/map/zones`; the zone codes the robot may drive on. Keep `zones.allowed` equal to the planner's |
 | `inflation.radius`, `inflation.decay` | `1.0`, `3.0` | m where the inflation cost reaches 0; 1/m decay |
 | `prediction.k_sigma` | `2.0` | disc growth per σ of the position uncertainty |
 | `prediction.cost_start`, `prediction.cost_end` | `90`, `20` | corridor cost at the track and at its prediction (1 ≤ end ≤ start ≤ 99) |
@@ -86,7 +98,7 @@ outside CI. A window switch costs the static layer once (`GlobalUpdateOfAChunked
 
 ## Library
 
-`delivery_bot_costmap::Costmap2D` (`costmap2d.hpp`) has `set_static_map`, `update(observation, tracks)`, `global()`
+`delivery_bot_costmap::Costmap2D` (`costmap2d.hpp`) has `set_static_map(map, zones)`, `update(observation, tracks)`, `global()`
 and `local(x, y, size)`. It has no ROS dependency, so the planner and the controller can link it
 (`delivery_bot_costmap::delivery_bot_costmap`) and use it in-process. The layers are in `layers.hpp` and the update
 barrier is in `update_barrier.hpp`.
@@ -98,7 +110,7 @@ colcon build --packages-up-to delivery_bot_costmap
 colcon test --packages-select delivery_bot_costmap && colcon test-result --verbose
 ```
 
-- gtests: each layer and the combination, inflation, the regional update against a full recomputation, the window,
+- gtests: each layer (also the zone layer) and the combination, inflation, the regional update against a full recomputation, the window,
   the barrier, and the performance.
 - `test_node.py`: the node against fake `/map`, occupancy, tracks and TF, including an update that waits for the
-  barrier and one that times out.
+  barrier and one that times out; forbidden zones, the wait for matching zones, and a map without zone layer.

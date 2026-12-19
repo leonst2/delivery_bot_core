@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 #include "delivery_bot_costmap/layers.hpp"
@@ -141,4 +142,51 @@ TEST(Combine, MaximumWithKnownOverUnknown)
   dbcm::combine_max(master, layer);
   EXPECT_EQ(master.data(), (std::vector<std::int8_t>{-1, 0, 30, 100}));
   EXPECT_THROW(dbcm::combine_max(master, empty()), std::invalid_argument);
+}
+
+TEST(ZoneLayer, ForbiddenCodesBecomeLethalNoDataAndAllowedStay)  // NOLINT(readability-function-cognitive-complexity)
+{
+  Grid costs = empty();
+  costs.set(0, 0, dbcm::kUnknown);
+  Grid zones = empty(3);  // sidewalk
+  zones.set(0, 0, 2);     // street on an unknown map cell
+  zones.set(1, 1, 2);     // street
+  zones.set(2, 2, 0);     // no data
+  zones.set(3, 3, 4);     // marked crosswalk
+  zones.set(4, 4, 5);     // unmarked crosswalk
+  zones.set(5, 5, 11);    // building
+  zones.set(6, 6, 6);     // traffic island
+  zones.set(7, 7, 10);    // bridge sidewalk
+  Grid with_defaults = costs;
+  dbcm::apply_zones(with_defaults, zones, dbcm::kDefaultAllowedZones);
+  int lethal = 0;
+  for (int y = 0; y < 20; ++y) {
+    for (int x = 0; x < 20; ++x) {
+      lethal += with_defaults.at(x, y) == dbcm::kLethal ? 1 : 0;
+    }
+  }
+  EXPECT_EQ(lethal, 4);
+  EXPECT_EQ(with_defaults.at(0, 0), dbcm::kLethal);
+  EXPECT_EQ(with_defaults.at(1, 1), dbcm::kLethal);
+  EXPECT_EQ(with_defaults.at(4, 4), dbcm::kLethal);
+  EXPECT_EQ(with_defaults.at(5, 5), dbcm::kLethal);
+  EXPECT_EQ(with_defaults.at(2, 2), dbcm::kFree);
+
+  // Another allowed set: streets allowed, sidewalks not.
+  Grid streets = costs;
+  dbcm::apply_zones(streets, zones, {2});
+  EXPECT_EQ(streets.at(1, 1), dbcm::kFree);
+  EXPECT_EQ(streets.at(10, 10), dbcm::kLethal);
+  EXPECT_EQ(streets.at(2, 2), dbcm::kFree);
+  EXPECT_EQ(streets.at(0, 0), dbcm::kUnknown);
+}
+
+TEST(ZoneLayer, NeedsTheMapGeometry)
+{
+  Grid costs = empty();
+  EXPECT_TRUE(dbcm::same_geometry(costs, empty(3)));
+  EXPECT_FALSE(dbcm::same_geometry(costs, Grid(20, 21, 0.1, 0.0, 0.0, std::int8_t{3})));
+  EXPECT_FALSE(dbcm::same_geometry(costs, Grid(20, 20, 0.05, 0.0, 0.0, std::int8_t{3})));
+  EXPECT_FALSE(dbcm::same_geometry(costs, Grid(20, 20, 0.1, 0.1, 0.0, std::int8_t{3})));
+  EXPECT_THROW(dbcm::apply_zones(costs, Grid(20, 20, 0.1, 0.0, 0.1, std::int8_t{2}), {3}), std::invalid_argument);
 }

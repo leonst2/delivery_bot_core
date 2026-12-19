@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import yaml
 
-from delivery_bot_map_server.chunked_map import chunk_name, ChunkedMap, ChunkTracker, is_chunked, load_index
+from delivery_bot_map_server.chunked_map import chunk_name, ChunkedMap, ChunkTracker, is_chunked, load_index, ZONES
 from delivery_bot_map_server.map_data import downsample, MapData, save_map
 
 AUGSBURG = Path(__file__).resolve().parent.parent / 'maps' / 'augsburg'
@@ -20,7 +20,13 @@ def value(row, col):
     return 100 if (row + col) % 2 else 0
 
 
-def write_map(directory, missing=(), coarse_shape=None):
+def zone(row, col):
+    """The zone code of a test chunk: sidewalk (3) where the chunk is free, street (2) where it is occupied."""
+    return 2 if (row + col) % 2 else 3
+
+
+def write_map(directory, missing=(), coarse_shape=None, zones=False, zones_missing=()):
+    """The test map; with ``zones`` also its zone layer, without the chunks in ``zones_missing``."""
     directory.mkdir(parents=True, exist_ok=True)
     (directory / 'chunks').mkdir(exist_ok=True)
     names = []
@@ -39,10 +45,25 @@ def write_map(directory, missing=(), coarse_shape=None):
     if coarse_shape is not None:
         coarse = MapData(np.zeros(coarse_shape, dtype=np.int8), COARSE_RES, (*ORIGIN, 0.0))
     save_map(coarse, directory / 'coarse.yaml')
+    if zones:
+        (directory / ZONES / 'chunks').mkdir(parents=True, exist_ok=True)
+        coarse_zones = np.zeros((ROWS * N // 2, COLS * N // 2), dtype=np.int8)
+        for r in range(ROWS):
+            for c in range(COLS):
+                coarse_zones[r * N // 2:(r + 1) * N // 2, c * N // 2:(c + 1) * N // 2] = zone(r, c)
+                if (r, c) in missing or (r, c) in zones_missing:
+                    continue
+                cells = np.full((N, N), zone(r, c), dtype=np.int8)
+                cells[N - 1, N - 1] = 4  # a crosswalk cell in every chunk
+                origin = (ORIGIN[0] + c * N * RES, ORIGIN[1] + r * N * RES, 0.0)
+                chunk = directory / ZONES / 'chunks' / f'{chunk_name(r, c)}.yaml'
+                save_map(MapData(cells, RES, origin, raw=True), chunk)
+        save_map(MapData(coarse_zones, COARSE_RES, (*ORIGIN, 0.0), raw=True), directory / ZONES / 'coarse.yaml')
     index = {
         'format': 'chunked', 'resolution': RES, 'chunk_size': N * RES, 'rows': ROWS, 'cols': COLS,
         'origin': [*ORIGIN, 0.0], 'chunks': 'chunks', 'chunk_files': sorted(names), 'coarse': 'coarse.yaml',
-        'coarse_resolution': COARSE_RES, 'layers': [], 'negate': 0, 'occupied_thresh': 0.65, 'free_thresh': 0.1,
+        'coarse_resolution': COARSE_RES, 'layers': [ZONES] if zones else [], 'negate': 0, 'occupied_thresh': 0.65,
+        'free_thresh': 0.1,
     }
     (directory / 'map.yaml').write_text(yaml.safe_dump(index, sort_keys=False), encoding='utf-8')
     return directory / 'map.yaml', full
@@ -73,6 +94,9 @@ def test_index_reads_the_geometry(tmp_path):
     ({'origin': [0, 0, 0.3]}, 'rotated'),
     ({'chunk_files': ['r09_c00']}, 'outside'),
     ({'rows': 0}, 'positive'),
+    ({'layers': 'zones'}, 'list of names'),
+    ({'layers': ['../zones']}, 'folder names'),
+    ({'layers': [ZONES, ZONES]}, 'distinct'),
 ])
 def test_index_rejects_bad_metadata(tmp_path, change, message):
     path, _ = write_map(tmp_path)
@@ -186,3 +210,62 @@ def test_augsburg_map_is_consistent():
                              (col - centre[1] + 1) * 1000:(col - centre[1] + 2) * 1000]
         coarse = downsample(MapData(cells, 0.05, (0, 0, 0)), 5).cells
         assert (coarse == chunked.coarse.cells[row * 200:(row + 1) * 200, col * 200:(col + 1) * 200]).all()
+
+
+
+def test_augsburg_zone_layer_matches_the_map():
+    """The sim's zone export (delivery_bot_sim#108): same grid, and the scene's spawn points lie on sidewalk."""
+    chunked, zones = ChunkedMap(AUGSBURG), ChunkedMap(AUGSBURG, ZONES)
+    assert chunked.index.layers == (ZONES,)
+    assert zones.coarse.cells.shape == chunked.coarse.cells.shape
+    sidewalk = 3
+    for x, y in ((-105.5, 54.5), (-212.5, 101.5), (194.5, -41.5)):  # CitySim Spawn_Centre, Spawn_West, Spawn_East
+        centre = zones.index.chunk_of(x, y)
+        zones.activate(centre)
+        window = zones.window(centre)
+        col = int((x - window.origin[0]) / window.resolution)
+        row = int((y - window.origin[1]) / window.resolution)
+        assert window.cells[row, col] == sidewalk, (x, y)
+
+def test_index_lists_the_layers(tmp_path):
+    assert load_index(write_map(tmp_path / 'plain')[0]).layers == ()
+    assert load_index(write_map(tmp_path / 'zoned', zones=True)[0]).layers == (ZONES,)
+    path, _ = write_map(tmp_path / 'old')
+    metadata = yaml.safe_load(path.read_text())
+    del metadata['layers']  # an index from before the layers: none
+    path.write_text(yaml.safe_dump(metadata))
+    assert load_index(path).layers == ()
+
+
+def test_zone_layer_window_matches_the_map_window(tmp_path):
+    """delivery_bot_sim#108: the zone window has the map window's geometry, raw codes, coarse corners, 0 outside."""
+    path, _ = write_map(tmp_path, missing={(0, 1)}, zones=True, zones_missing={(1, 0)})
+    chunked, zones = ChunkedMap(path), ChunkedMap(path, ZONES)
+    assert zones.coarse.raw and zones.factor == chunked.factor
+    for centre in ((1, 1), (0, 0)):
+        chunked.activate(centre)
+        zones.activate(centre)
+        window, zone_window = chunked.window(centre), zones.window(centre)
+        assert zone_window.raw
+        assert zone_window.cells.shape == window.cells.shape
+        assert (zone_window.origin, zone_window.resolution) == (window.origin, window.resolution)
+    window = zone_window.cells  # centre (0, 0)
+    assert (window[:N, :] == 0).all()  # row -1: outside the grid
+    assert (window[:, :N] == 0).all()  # col -1: outside the grid
+    assert (window[N:2 * N, N:2 * N] == zone(0, 0)).sum() == N * N - 1  # fine chunk (0, 0)
+    assert window[2 * N - 1, 2 * N - 1] == 4  # its crosswalk cell
+    assert (window[N:2 * N, 2 * N:3 * N] == 0).all()  # chunk (0, 1): no map chunk, no zone chunk
+    assert (window[2 * N:3 * N, N:2 * N] == 0).all()  # chunk (1, 0): no zone chunk
+    assert (window[2 * N:, 2 * N:] == zone(1, 1)).all()  # corner (1, 1): coarse zones, upsampled
+
+
+def test_zone_layer_must_exist_and_be_raw(tmp_path):
+    path, _ = write_map(tmp_path / 'plain')
+    with pytest.raises(ValueError, match='no layer'):
+        ChunkedMap(path, ZONES)
+    path, _ = write_map(tmp_path / 'zoned', zones=True)
+    chunk = path.parent / ZONES / 'chunks' / f'{chunk_name(1, 1)}.yaml'
+    save_map(MapData(np.zeros((N, N), dtype=np.int8), RES, (-1.0, 1.0, 0.0)), chunk)  # an occupancy map
+    zones = ChunkedMap(path, ZONES)
+    with pytest.raises(ValueError, match='raw'):
+        zones.activate((1, 1))

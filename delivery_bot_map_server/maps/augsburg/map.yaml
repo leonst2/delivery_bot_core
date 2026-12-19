@@ -1,5 +1,5 @@
 # Exported by Tools > City > Export Occupancy Map (delivery_bot_sim)
-# scenes: Assets/City/Augsburg/AugsburgCity.prefab
+# scenes: Assets/DeliveryBot/Scenes/CitySim.unity
 # frame: map = Unity world origin, axes ROS FLU
 # obstacle band: [0.08, 0.6] m above Unity Y = 0
 # Map data from OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)
@@ -97,7 +97,7 @@ chunk_files:
   - r05_c13
 coarse: coarse.yaml
 coarse_resolution: 0.25
-layers: []
+layers: [zones]
 negate: 0
 occupied_thresh: 0.65
 free_thresh: 0.1

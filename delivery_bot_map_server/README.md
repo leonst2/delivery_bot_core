@@ -22,6 +22,8 @@ published at the fine resolution:
 | --- | --- |
 | `/map` | The window: the 3 × 3 chunks around the robot's chunk. The robot's chunk and its 4 edge neighbours are the fine chunks; the 4 diagonal corners are the coarse map upsampled, so nothing near the robot is unknown only because it isn't loaded. Chunks outside the grid, or without a file, are unknown. For 50 m chunks at 0.05 m: 3000 × 3000 cells. |
 | `/map/coarse` | The whole area at the coarse resolution (reliable transient-local), for the planner's long routes. Width 0 after a single map was loaded. |
+| `/map/zones` | Only with a zone layer (`layers: [zones]`, see below): the zone window, the same geometry as `/map`, switched with it in the same worker call and published right before it. Cell values are the zone codes. |
+| `/map/zones/coarse` | The zone layer's coarse map (same geometry as `/map/coarse`). Both zone topics are empty (width 0) after a map without zone layer was loaded, if they were published before. |
 
 The window follows `map → base_link` from `/tf` (and `/initialpose`); before any pose it is centred on the chunk of
 the map origin. It moves only once the robot is `chunk_hysteresis` m (default 1.0) past the border of its chunk.
@@ -37,14 +39,34 @@ r03_c07`).
 | `rows`, `cols`, `origin` | chunk grid and its lower-left corner (yaw 0). Chunk `rRR_cCC`: row 0 south, col 0 west |
 | `chunks`, `chunk_files` | folder and names of the chunk maps that exist (each a normal map YAML + PGM with its own origin) |
 | `coarse`, `coarse_resolution` | the coarse map: a whole multiple of `resolution`, covering the grid exactly; each cell is the downsample of the fine cells (occupied if any, else unknown if any, else free) |
-| `layers` | reserved for zone layers (`/map/zones`, delivery_bot_sim#108) |
+| `layers` | names of raw layers on the same grid (default none). `zones` is published, see below |
+
+### Zone layer (delivery_bot_core#65, delivery_bot_sim#108)
+
+With `layers: [zones]` the export holds `zones/chunks/rRR_cCC.{pgm,yaml}` and `zones/coarse.{pgm,yaml}`: the same
+grid, resolution, origin and chunks as the map. A zone chunk without a file, and the area outside the grid, are 0. The
+zone YAMLs say `mode: raw`: a cell's value is its pixel value, without thresholds or `negate`, and must be 0 ... 100.
+The coarse zones were downsampled by the sim with "allowed wins", so narrow crosswalks stay open at 0.25 m.
+
+| Code | Zone | Code | Zone |
+| --- | --- | --- | --- |
+| 0 | no data (no effect) | 6 | traffic island |
+| 1 | ground | 7 | tram |
+| 2 | street | 8 | meadow |
+| 3 | sidewalk | 9 | water |
+| 4 | marked crosswalk | 10 | bridge sidewalk |
+| 5 | unmarked crosswalk | 11 | building |
+
+The code table belongs to delivery_bot_sim (`ZoneCode`); more codes may follow (≤ 100). The costmap and the planner
+turn the codes outside their `zones.allowed` (default 3, 4, 6, 10) into obstacles.
 
 Parameters: `maps_dir` (default the package's `share/.../maps`), `map_frame` (`map`), `base_frame` (`base_link`),
 `chunk_hysteresis` (1.0 m).
 
-The reader supports 8-bit P2 and P5 PGM files, comments, `negate`, occupancy thresholds and a rotated origin. Image
+The reader supports 8-bit P2 and P5 PGM files, comments, `negate`, occupancy thresholds, a rotated origin and
+`mode: raw` (`trinary`, the default, is the occupancy map). Image
 row 0 is the highest grid y; ROS grid data starts at the lower left. Writing produces the agreed 0/254/205 P5 format
-with `negate: 0`, `occupied_thresh: 0.65` and `free_thresh: 0.1`.
+with `negate: 0`, `occupied_thresh: 0.65` and `free_thresh: 0.1`, or the raw values with `mode: raw` for a raw map.
 
 ## CLI
 
@@ -77,7 +99,9 @@ Tests cover P2/P5 parsing, invalid maps, odd sizes, non-zero yaw, round trips, C
 delivery, heartbeat and service swaps including failure. The bundled city map is also tested. Chunked maps
 (`test_chunked_map.py`, `test_map_server_node.py`): the index, the active set, loading on entry and dropping on exit,
 the hysteresis, the window with its coarse corners, unknown outside the grid, loading by name, the window following TF
-and the switch back to a single map.
+and the switch back to a single map. Zone layers (`test_map_data.py`, `test_chunked_map.py`, `test_map_server_node.py`):
+`mode: raw`, the `layers` key, the zone window's geometry and its 0 fill, the publication order and the empty topics
+after a map without zones.
 
 ## Maps
 

@@ -8,6 +8,10 @@ unknown only because it isn't loaded.
 
 Chunk (row, col) covers x in [origin_x + col * size, + size), y in [origin_y + row * size, + size); row 0 is south,
 col 0 west. Chunks outside the grid, or without a file (no ground in them), are unknown.
+
+The index may list ``layers`` (delivery_bot_sim#108): raw maps (``mode: raw``) on the same grid, in
+``<layer>/chunks/rRR_cCC.yaml`` and ``<layer>/coarse.yaml``. ``ChunkedMap(path, layer)`` reads one of them with the
+same chunk logic; its missing chunks and the area outside the grid are 0 (the zone layer's "no data").
 """
 
 from dataclasses import dataclass
@@ -20,6 +24,7 @@ import yaml
 from delivery_bot_map_server.map_data import load_map, MapData
 
 FORMAT = 'chunked'
+ZONES = 'zones'  # the zone layer (delivery_bot_sim#108): byte zone codes, 0 = no data
 _TOLERANCE = 1e-6
 
 
@@ -56,6 +61,7 @@ class ChunkedIndex:
     chunk_dir: Path
     chunk_files: frozenset
     coarse_path: Path
+    layers: tuple = ()  # names of the raw layers next to the map, e.g. ('zones',)
 
     @property
     def cells_per_chunk(self):
@@ -91,6 +97,9 @@ def load_index(path):
         chunks = str(metadata['chunks'])
         files = [str(name) for name in metadata['chunk_files']]
         coarse = str(metadata['coarse'])
+        layers = metadata.get('layers') or []
+        if not isinstance(layers, list) or not all(isinstance(name, str) for name in layers):
+            raise TypeError('layers must be a list of names')
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f'invalid or missing chunked map metadata: {exc}') from exc
     if not (math.isfinite(resolution) and resolution > 0 and math.isfinite(chunk_size) and chunk_size > 0):
@@ -101,23 +110,43 @@ def load_index(path):
         raise ValueError('origin must contain three finite numbers')
     if abs(origin[2]) > _TOLERANCE:
         raise ValueError('a chunked map must not be rotated (origin yaw 0)')
+    if len(set(layers)) != len(layers) or any(not name or Path(name).name != name or name in ('.', '..')
+                                              for name in layers):
+        raise ValueError(f'layers must be distinct folder names, got {layers}')
     valid = {chunk_name(r, c) for r in range(rows) for c in range(cols)}
     unknown = sorted(set(files) - valid)
     if unknown:
         raise ValueError(f'chunk_files outside the {rows} x {cols} grid: {", ".join(unknown[:3])}')
     index = ChunkedIndex(resolution, chunk_size, rows, cols, origin[:2], path.parent / chunks,
-                         frozenset(files), path.parent / coarse)
+                         frozenset(files), path.parent / coarse, tuple(layers))
     index.cells_per_chunk  # noqa: B018 - validates chunk_size / resolution
     return index
 
 
 class ChunkedMap:
-    """The index, the coarse map and the fine chunks loaded so far."""
+    """The index, the coarse map and the fine chunks loaded so far.
 
-    def __init__(self, path):
+    With ``layer``, the same for one of the index's raw layers: chunks in ``<layer>/chunks`` (a chunk without a file
+    is 0), the coarse map ``<layer>/coarse.yaml``, and 0 instead of unknown outside the grid.
+    """
+
+    def __init__(self, path, layer=None):
         self.index = load_index(path)
-        self.coarse = load_map(self.index.coarse_path)
         index = self.index
+        self.layer = layer
+        if layer is None:
+            self.fill = -1
+            self._chunk_dir = index.chunk_dir
+            self.coarse = load_map(index.coarse_path)
+        else:
+            if layer not in index.layers:
+                raise ValueError(f'the map has no layer {layer!r} (layers: {list(index.layers)})')
+            self.fill = 0
+            folder = index.coarse_path.parent / layer
+            self._chunk_dir = folder / 'chunks'
+            self.coarse = load_map(folder / 'coarse.yaml')
+            if not self.coarse.raw:
+                raise ValueError(f'layer {layer}: the coarse map must be a raw map (mode: raw)')
         if abs(self.coarse.origin[0] - index.origin[0]) > _TOLERANCE \
                 or abs(self.coarse.origin[1] - index.origin[1]) > _TOLERANCE \
                 or abs(self.coarse.origin[2]) > _TOLERANCE:
@@ -154,9 +183,14 @@ class ChunkedMap:
 
     def _read_chunk(self, row, col):
         name = chunk_name(row, col)
-        if name not in self.index.chunk_files:
+        path = self._chunk_dir / f'{name}.yaml'
+        if self.layer is None and name not in self.index.chunk_files:
             return None
-        grid = load_map(self.index.chunk_dir / f'{name}.yaml')
+        if self.layer is not None and not path.is_file():
+            return None  # a layer chunk without data
+        grid = load_map(path)
+        if (self.layer is not None) != grid.raw:
+            raise ValueError(f'chunk {name} must be {"a raw" if self.layer else "an occupancy"} map')
         n = self.index.cells_per_chunk
         x, y = self.index.chunk_origin(row, col)
         if grid.cells.shape != (n, n):
@@ -179,7 +213,7 @@ class ChunkedMap:
         """The 3 x 3 chunk window around ``centre`` at the fine resolution. Call ``activate(centre)`` first."""
         row, col = centre
         n = self.index.cells_per_chunk
-        cells = np.full((3 * n, 3 * n), -1, dtype=np.int8)
+        cells = np.full((3 * n, 3 * n), self.fill, dtype=np.int8)
         for dr in (-1, 0, 1):
             for dc in (-1, 0, 1):
                 rc = (row + dr, col + dc)
@@ -192,7 +226,7 @@ class ChunkedMap:
                 if block is not None:
                     cells[(dr + 1) * n:(dr + 2) * n, (dc + 1) * n:(dc + 2) * n] = block
         x, y = self.index.chunk_origin(row - 1, col - 1)
-        return MapData(cells, self.index.resolution, (x, y, 0.0))
+        return MapData(cells, self.index.resolution, (x, y, 0.0), raw=self.layer is not None)
 
 
 class ChunkTracker:

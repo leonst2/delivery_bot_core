@@ -32,6 +32,7 @@ add_library(planner_core SHARED
   src/heuristic.cpp
   src/hybrid_astar.cpp
   src/replan.cpp
+  src/route_guide.cpp
   src/planar_tf.cpp
   src/resample.cpp
   src/path_metrics.cpp
@@ -91,6 +92,7 @@ if(BUILD_TESTING)
     test/test_smoothing.cpp
     test/test_benchmark.cpp
     test/test_coarse_route.cpp
+    test/test_route_guide.cpp
     TIMEOUT 300
   )
   target_link_libraries(test_planner_core planner_core)

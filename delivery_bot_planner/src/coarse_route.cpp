@@ -19,10 +19,11 @@ bool whole(double value) { return std::abs(value - std::round(value)) < kNestTol
 
 }  // namespace
 
-dbc::Grid coarse_costs(const dbc::Grid & coarse_map, const delivery_bot_costmap::CostmapParams & params)
+dbc::Grid coarse_costs(
+  const dbc::Grid & coarse_map, const delivery_bot_costmap::CostmapParams & params, const dbc::Grid * zones)
 {
   delivery_bot_costmap::Costmap2D costmap(params);
-  costmap.set_static_map(coarse_map);
+  costmap.set_static_map(coarse_map, zones);
   return costmap.static_costs();
 }
 

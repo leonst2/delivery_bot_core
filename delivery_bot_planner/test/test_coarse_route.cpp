@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -163,4 +164,51 @@ TEST(CoarseRoute, LongRoutesOnTheAugsburgCoarseMap)
     EXPECT_EQ(result.error, PlanError::kNone);
     EXPECT_GE(result.path.length(), std::hypot(goal.x - start.x, goal.y - start.y) - 1.0);
   }
+}
+
+// delivery_bot_core#65: forbidden zones are lethal in the coarse costs, so a route crosses a street only at a
+// crosswalk, and without one there is no legal route.
+TEST(CoarseRoute, ForbiddenZonesAreCrossedOnlyAtCrosswalks)  // NOLINT(readability-function-cognitive-complexity)
+{
+  // 30 x 20 m at 0.25 m, all free. Zones: sidewalk (3), a street (2) across x in [12, 18) m.
+  const dbc::Grid map(120, 80, 0.25, 0.0, 0.0, std::int8_t{0});
+  dbc::Grid zones(120, 80, 0.25, 0.0, 0.0, std::int8_t{3});
+  for (int y = 0; y < 80; ++y) {
+    for (int x = 48; x < 72; ++x) {
+      zones.set(x, y, 2);
+    }
+  }
+  const dbg::Pose2 start{4.0, 10.0, 0.0};
+  const dbg::Pose2 goal{26.0, 10.0, 0.0};
+  const auto plan = [&](const dbc::Grid & z, const delivery_bot_costmap::CostmapParams & params) {
+    auto checker = std::make_shared<const dbc::CollisionChecker>(
+      coarse_costs(map, params, &z), dbc::FootprintParams{}.make(), lethal_only());
+    HybridAStar planner(checker);
+    return planner.plan(start, goal);
+  };
+  const dbc::Grid costs = coarse_costs(map, {}, &zones);
+  EXPECT_EQ(costs.at(60, 40), 100);
+  EXPECT_GT(costs.at(47, 40), 0);  // inflated next to the street
+  EXPECT_LT(costs.at(47, 40), 100);
+  EXPECT_EQ(plan(zones, {}).error, PlanError::kNoPath);
+
+  // A marked crosswalk (4), 4 m wide, away from the straight line: the route takes it.
+  for (int y = 16; y < 32; ++y) {
+    for (int x = 48; x < 72; ++x) {
+      zones.set(x, y, 4);
+    }
+  }
+  const auto across = plan(zones, {});
+  ASSERT_EQ(across.error, PlanError::kNone);
+  for (const auto & sample : across.path.sample(0.05)) {
+    const auto cell = zones.world_to_cell(sample.pose.x, sample.pose.y);
+    EXPECT_NE(zones.at(cell.x, cell.y), 2) << sample.pose.x << " " << sample.pose.y;
+  }
+
+  // An allowed set with streets: the street is no obstacle any more.
+  delivery_bot_costmap::CostmapParams streets;
+  streets.zones_allowed = {2, 3};
+  EXPECT_EQ(coarse_costs(map, streets, &zones).at(60, 60), 0);
+  const dbc::Grid coarser(120, 80, 0.5, 0.0, 0.0, std::int8_t{3});
+  EXPECT_THROW(static_cast<void>(coarse_costs(map, {}, &coarser)), std::invalid_argument);
 }

@@ -12,16 +12,24 @@ import yaml
 
 @dataclass
 class MapData:
-    """Cells are int8, indexed [y, x], starting at the lower-left map corner."""
+    """Cells are int8, indexed [y, x], starting at the lower-left map corner.
+
+    An occupancy map (``raw`` False) holds -1 (unknown), 0 (free) and 100 (occupied). A raw map (YAML ``mode: raw``,
+    for example the zone layer of a chunked map) holds the PGM pixel values as they are, 0 ... 100.
+    """
 
     cells: np.ndarray
     resolution: float
     origin: tuple[float, float, float]
+    raw: bool = False
 
     def validate(self):
         if not isinstance(self.cells, np.ndarray) or self.cells.ndim != 2 or not self.cells.size:
             raise ValueError('grid must have two non-empty dimensions')
-        if self.cells.dtype.kind not in 'iu' or not np.isin(self.cells, (-1, 0, 100)).all():
+        if self.raw:
+            if self.cells.dtype.kind not in 'iu' or self.cells.min() < 0 or self.cells.max() > 100:
+                raise ValueError('raw grid values must be 0 ... 100')
+        elif self.cells.dtype.kind not in 'iu' or not np.isin(self.cells, (-1, 0, 100)).all():
             raise ValueError('grid values must be -1, 0 or 100')
         if not math.isfinite(self.resolution) or self.resolution <= 0:
             raise ValueError('resolution must be positive and finite')
@@ -103,6 +111,11 @@ def load_map(path):
         raise ValueError(f'invalid YAML: {exc}') from exc
     if not isinstance(metadata, dict):
         raise ValueError('map YAML must contain a mapping')
+    mode = metadata.get('mode', 'trinary')
+    if mode not in ('trinary', 'raw'):
+        raise ValueError(f'mode must be trinary or raw, got {mode!r}')
+    if mode == 'raw':
+        return _load_raw(path, metadata)
     try:
         image = metadata['image']
         origin = tuple(float(v) for v in metadata['origin'])
@@ -128,12 +141,37 @@ def load_map(path):
     return result
 
 
+def _load_raw(path, metadata):
+    """``mode: raw``: the cell value is the pixel value (ROS map_server convention); no thresholds, no negate."""
+    try:
+        image = metadata['image']
+        origin = tuple(float(v) for v in metadata['origin'])
+        resolution = float(metadata['resolution'])
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f'invalid or missing map metadata: {exc}') from exc
+    if not isinstance(image, str) or not image:
+        raise ValueError('image must be a non-empty path')
+    pixels = _read_pgm(path.parent / image)
+    if pixels.max() > 100:
+        raise ValueError(f'raw map values must be 0 ... 100, found {int(pixels.max())}')
+    result = MapData(pixels[::-1].astype(np.int8), resolution, origin, raw=True)
+    result.validate()
+    return result
+
+
 def save_map(grid, path):
     grid.validate()
     path = Path(path)
     if path.suffix.lower() != '.yaml':
         raise ValueError('output must be a .yaml path')
     pgm = path.with_suffix('.pgm')
+    if grid.raw:
+        pgm.write_bytes(f'P5\n{grid.cells.shape[1]} {grid.cells.shape[0]}\n255\n'.encode('ascii')
+                        + grid.cells[::-1].astype(np.uint8).tobytes())
+        metadata = {'image': pgm.name, 'mode': 'raw', 'resolution': float(grid.resolution),
+                    'origin': list(grid.origin)}
+        path.write_text(yaml.safe_dump(metadata, sort_keys=False), encoding='utf-8')
+        return
     image = np.full(grid.cells.shape, 205, dtype=np.uint8)
     image[grid.cells == 0] = 254
     image[grid.cells == 100] = 0
@@ -154,11 +192,13 @@ def crop(grid, x, y, width, height):
     dx, dy = x * grid.resolution, y * grid.resolution
     origin = (ox + math.cos(yaw) * dx - math.sin(yaw) * dy,
               oy + math.sin(yaw) * dx + math.cos(yaw) * dy, yaw)
-    return MapData(grid.cells[y:y + height, x:x + width].copy(), grid.resolution, origin)
+    return MapData(grid.cells[y:y + height, x:x + width].copy(), grid.resolution, origin, grid.raw)
 
 
 def downsample(grid, factor):
     grid.validate()
+    if grid.raw:
+        raise ValueError('downsample needs an occupancy map, not a raw map')
     height, width = grid.cells.shape
     if factor < 1 or factor > max(height, width):
         raise ValueError('downsample factor must be between 1 and the largest map dimension')
