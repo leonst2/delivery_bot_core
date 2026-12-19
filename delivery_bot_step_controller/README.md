@@ -82,7 +82,8 @@ on the node clock, so in the simulation it follows `/clock` and pauses with it. 
 | `creep_speed`, `stop_lead` | 0.05 m/s, 0 m | end of the step; `stop_lead` compensates a stopping lag |
 | `distance_tolerance`, `stopped_speed` | 0.05 m, 0.02 m/s | when a step is done |
 | `presteer_tolerance` | 0.01 rad | |
-| `max_cross_track_error`, `stale_timeout` | 0.3 m, 0.2 s | abort |
+| `max_cross_track_error` | 0.3 m | abort |
+| `stale_timeout`, `input_loss_timeout` | 0.2 s, 0.5 s | a pose or odometry older than `stale_timeout` is missing; shorter gaps than `input_loss_timeout` brake along `max_decel` and drive on, longer ones abort (tracking lost) |
 | `timeout_factor`, `timeout_extra`, `stop_timeout` | 2.0, 2.0 s, 2.0 s | |
 | `control_rate` | 50 Hz | node clock |
 | `base_frame` | `base_link` | |
@@ -95,7 +96,7 @@ speed lag) step after step like the executive: 10 steps on straights, R = 2 m ar
 and arc, and an S-curve. It checks cross-track RMS < 0.05 m, every step's progress and odometry distance within
 0.05 m of 0.5 m, a zero command at the end of each step, and |δ| ≤ 21.4° and |Δδ| ≤ 7 rad/s × dt on every
 cycle. It also covers starting 0.1 m / 5° off the path, pre-steering, a short path, stopping short and creeping on,
-pushes off the path, a blocked robot (timeout), cancel and lost inputs, and bit-identical commands on two runs.
+pushes off the path, a blocked robot (timeout), cancel and lost inputs, short input gaps that only brake, and bit-identical commands on two runs.
 Continuous driving: steps replaced 0.3 m before their end keep the speed at ≥ 80 % of the cruise speed over a straight,
 an arc and a straight, a replacement while braking drives on without stopping, and only a moving robot skips
 pre-steering.
