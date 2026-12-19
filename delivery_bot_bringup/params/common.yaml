@@ -3,18 +3,31 @@
   ros__parameters:
     heartbeat_period: 0.25  # s, must stay <= 0.5 (heartbeats are required at >= 2 Hz)
 
-# The costmap (#14) marks only real obstacles lethal (100); its inflation is a soft gradient <= 99. The planner's
-# footprint check decides about collisions, so only lethal cells are obstacles for it and the gradient adds path cost.
+# The costmap (#14) marks only real obstacles and forbidden zones lethal (100); its inflation and the zone clearance band
+# are soft costs <= 99. The planner's footprint check decides about collisions, so only lethal cells are obstacles for
+# it and the soft costs add path cost.
 /planner:
   ros__parameters:
     occupied_threshold: 100
     # Zone codes the robot may drive on (delivery_bot_core#65): sidewalk, marked crosswalk, traffic island, bridge
     # sidewalk. Keep this list equal to the costmap's zones.allowed (test_params.py checks it).
     zones.allowed: [3, 4, 6, 10]
+    # The coarse costs' zone clearance band: keep it equal to the costmap's zones.clearance.* (test_params.py checks it).
+    coarse.zones.clearance.cost: 90
+    coarse.zones.clearance.full_distance: 0.5
+    coarse.zones.clearance.radius: 0.7
+    # Shots far from the goal may not enter that band, else a straight shot along a zone border wins (#85).
+    far_shot_max_cost: 90
 
 /costmap:
   ros__parameters:
     zones.allowed: [3, 4, 6, 10]  # keep equal to the planner's zones.allowed
+    # Zone clearance band (delivery_bot_core#85): cost 90 up to 0.5 m from forbidden zone cells, falling to 0 at 0.7 m.
+    # The planner samples costs at the footprint centroid, 0.32 m from the padded footprint's sides, so the band keeps
+    # the footprint about 0.2 m off zone borders where there is room. Never lethal: narrow passages stay plannable.
+    zones.clearance.cost: 90
+    zones.clearance.full_distance: 0.5
+    zones.clearance.radius: 0.7
 
 # The executive checks every step and goal against the same zones (delivery_bot_core#66).
 /executive:
