@@ -5,7 +5,7 @@ import math
 import os
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: metrics.zones and params.zones_allowed (delivery_bot_core#78)
 SCHEMA_FILE = 'run_metrics.schema.json'
 DIGITS = 6  # floats are rounded, so equal inputs give byte-identical files
 

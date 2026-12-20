@@ -7,6 +7,8 @@ import bisect
 from dataclasses import asdict, dataclass
 import math
 
+import numpy as np
+
 from delivery_bot_evaluation import events as ev
 from delivery_bot_evaluation.geometry import arc_length, Footprint, map_clearance, polyline_distance, Trajectory, wrap
 from delivery_bot_evaluation.matching import match
@@ -29,6 +31,11 @@ class Params:
     collision_merge: float = 0.5  # s, contacts with the same object closer in time are one collision
     clearance_search: float = 3.0  # m, static clearance is capped here
     margin: float = 0.5  # s, events this long before/after a run are kept for interpolation
+    # Zone codes the robot may drive on: keep equal to the stack's zones.allowed (delivery_bot_bringup common.yaml).
+    zones_allowed: tuple[int, ...] = (3, 4, 6, 10)
+
+    def __post_init__(self):
+        object.__setattr__(self, 'zones_allowed', tuple(int(c) for c in self.zones_allowed))
 
     def footprint(self) -> Footprint:
         return Footprint(self.footprint_length, self.footprint_width, self.footprint_center_x)
@@ -81,8 +88,12 @@ def _entries(run: Run, value: int) -> list[tuple[int, int]]:
 
 
 def compute(run: Run, events: list[ev.Event], grid: ev.OccupancyMap | list[ev.OccupancyMap] | None, params: Params,
-            cpu: dict[str, float] | None = None) -> tuple[dict, list[str]]:
-    """Metrics of one closed run from the events between run start - margin and run end + margin (any order)."""
+            cpu: dict[str, float] | None = None,
+            zones: list[tuple[int, ev.ZoneMap | None]] | None = None) -> tuple[dict, list[str]]:
+    """Metrics of one closed run from the events between run start - margin and run end + margin (any order).
+
+    `zones` are the /map/zones windows as (arrival seq, window or None), oldest first: each truth sample uses the
+    newest window that arrived before it (Event.seq), like the sim's recorder."""
     notes: list[str] = []
     ordered = sorted(events, key=ev.Event.key)
     inputs = _Inputs(ordered)
@@ -188,6 +199,15 @@ def compute(run: Run, events: list[ev.Event], grid: ev.OccupancyMap | list[ev.Oc
     m['localization'] = {'count': len(pos_err), 'mean_position_error_m': pm, 'max_position_error_m': px,
                          'mean_yaw_error_rad': ym, 'max_yaw_error_rad': yx}
 
+    # Zone violations (delivery_bot_sim#109).
+    first = bisect.bisect_left(truth.stamps, start)
+    last = bisect.bisect_right(truth.stamps, end)
+    truth_seqs = [e.seq for e in ordered if e.topic == ev.TRUTH]
+    m['zones'] = zone_metrics(list(zip(truth_seqs[first:last], truth.stamps[first:last], truth.poses[first:last],
+                                       strict=True)), zones or [], params)
+    if not m['zones']['has_zone_data']:
+        notes.append('no /map/zones code under the robot: zones not measured')
+
     m['odometry'] = _odometry(inputs.within(ev.ODOM, start, end), truth, gap)
     m['tracking'] = _tracking(inputs, truth, start, end, gap, params)
     m['cpu_s'] = cpu
@@ -195,6 +215,82 @@ def compute(run: Run, events: list[ev.Event], grid: ev.OccupancyMap | list[ev.Oc
         if not inputs.within(topic, start, end):
             notes.append(f'no {topic} during the run')
     return m, notes
+
+
+def zone_metrics(samples: list[tuple[int, int, ev.Pose2]], windows: list[tuple[int, ev.ZoneMap | None]],
+                 params: Params) -> dict:
+    """The zone group from the run's truth samples (seq, stamp ns, pose), in stream order. Same definitions as the
+    sim's MissionStats (delivery_bot_sim#109); the README has them."""
+    allowed = np.zeros(128, dtype=bool)
+    for code in params.zones_allowed:
+        if 0 <= code < 128:
+            allowed[code] = True
+    seqs = [s for s, _ in windows]
+    out = {'zone_outside_s': 0.0, 'zone_outside_m': 0.0, 'zone_excursions': 0, 'zone_centre_outside_s': 0.0,
+           'zone_centre_outside_m': 0.0, 'zone_unknown_s': 0.0, 'has_zone_data': False}
+    previous, was_outside = None, False
+    for seq, stamp, pose in samples:
+        d = dt = 0.0
+        if previous is not None:  # the interval to the previous sample counts for this (the later) one
+            d = math.hypot(pose.x - previous[1].x, pose.y - previous[1].y)
+            dt = max(stamp - previous[0], 0) * NS
+        previous = (stamp, pose)
+        k = bisect.bisect_left(seqs, seq) - 1
+        window = windows[k][1] if k >= 0 else None
+        centre, outside = _zone_sample(window, pose, params, allowed)
+        if outside:
+            out['zone_outside_s'] += dt
+            out['zone_outside_m'] += d
+            if not was_outside:
+                out['zone_excursions'] += 1
+        if centre is None:
+            out['zone_unknown_s'] += dt
+        else:
+            out['has_zone_data'] = True
+            if not allowed[centre]:
+                out['zone_centre_outside_s'] += dt
+                out['zone_centre_outside_m'] += d
+        was_outside = outside
+    return out
+
+
+def _floor_index(v: float) -> int:
+    return int(max(min(math.floor(v), 1e9), -1e9))
+
+
+def _zone_sample(window: ev.ZoneMap | None, pose: ev.Pose2, params: Params, allowed) -> tuple[int | None, bool]:
+    """(code under the footprint centre, None when unknown; whether a footprint cell has a forbidden code). The
+    footprint holds the cells whose centre lies in the oriented rectangle, lower edges inclusive, upper exclusive."""
+    if window is None:
+        return None, False
+    rows, cols = window.codes.shape
+    res, ox, oy = window.resolution, window.origin.x, window.origin.y
+    c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+    cx = pose.x + c * params.footprint_center_x
+    cy = pose.y + s * params.footprint_center_x
+
+    centre = None
+    col, row = _floor_index((cx - ox) / res), _floor_index((cy - oy) / res)
+    if 0 <= col < cols and 0 <= row < rows and window.codes[row, col] > 0:
+        centre = int(window.codes[row, col])
+
+    hl, hw = 0.5 * params.footprint_length, 0.5 * params.footprint_width
+    ex = abs(c) * hl + abs(s) * hw
+    ey = abs(s) * hl + abs(c) * hw
+    c0 = max(_floor_index((cx - ex - ox) / res), 0)
+    c1 = min(_floor_index((cx + ex - ox) / res), cols - 1)
+    r0 = max(_floor_index((cy - ey - oy) / res), 0)
+    r1 = min(_floor_index((cy + ey - oy) / res), rows - 1)
+    if c0 > c1 or r0 > r1:
+        return centre, False
+    px = (ox + (np.arange(c0, c1 + 1) + 0.5) * res - cx)[np.newaxis, :]
+    py = (oy + (np.arange(r0, r1 + 1) + 0.5) * res - cy)[:, np.newaxis]
+    lx = c * px + s * py
+    ly = -s * px + c * py
+    inside = (lx >= -hl) & (lx < hl) & (ly >= -hw) & (ly < hw)
+    codes = window.codes[r0:r1 + 1, c0:c1 + 1].astype(np.int16)
+    forbidden = (codes > 0) & ~allowed[np.clip(codes, 0, 127)]
+    return centre, bool(np.any(inside & forbidden))
 
 
 def _grid_at(grids: list[ev.OccupancyMap], pose) -> ev.OccupancyMap:

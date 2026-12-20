@@ -21,7 +21,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 1
+      "const": 2
     },
     "run_id": {
       "type": "string",
@@ -82,10 +82,20 @@
     "params": {
       "type": "object",
       "additionalProperties": {
-        "type": [
-          "number",
-          "string",
-          "boolean"
+        "oneOf": [
+          {
+            "type": [
+              "number",
+              "string",
+              "boolean"
+            ]
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          }
         ]
       }
     },
@@ -116,7 +126,8 @@
         "time_to_goal_s",
         "tracking",
         "yield_time_s",
-        "yields"
+        "yields",
+        "zones"
       ],
       "properties": {
         "success": {
@@ -459,6 +470,48 @@
           "additionalProperties": {
             "type": "number",
             "minimum": 0
+          }
+        },
+        "zones": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "has_zone_data",
+            "zone_centre_outside_m",
+            "zone_centre_outside_s",
+            "zone_excursions",
+            "zone_outside_m",
+            "zone_outside_s",
+            "zone_unknown_s"
+          ],
+          "properties": {
+            "zone_outside_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "zone_outside_m": {
+              "type": "number",
+              "minimum": 0
+            },
+            "zone_excursions": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "zone_centre_outside_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "zone_centre_outside_m": {
+              "type": "number",
+              "minimum": 0
+            },
+            "zone_unknown_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "has_zone_data": {
+              "type": "boolean"
+            }
           }
         }
       }
