@@ -170,10 +170,12 @@ ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped "{header: {frame_
   the street, margins, the start exemption, no data, crosswalk and water, the first cell), and snapping (kept,
   moved to where the footprint fits, ties, rejected, no data, coarse outside the window).
 - `test_mission.py`: the mission parser (every rejection) and the `MissionRunner` without ROS: order and dwell,
-  retry/skip/abort, cancel, return to start, a clock reset during a dwell, the example missions, determinism.
+  retry/skip/abort, a pre-empted goal (cancels whatever the policy), cancel, return to start, a clock reset during a
+  dwell, the example missions, payloads that would crash the parsers, determinism.
 - `test_mission_manager_node.py`: the mission manager in-process against a fake `NavigateToGoal` server and TF: the
   latched idle state, an inline mission with a dwell and return to start, a mission file and mission ids, start while
-  running and cancel (the goal is cancelled), retry then abort, a goal pre-empted by `/goal_pose`, rejected starts.
+  running and cancel (the goal is cancelled), retry then abort, a goal pre-empted by `/goal_pose` (the mission ends
+  cancelled), rejected starts, crashing payloads (rejected, the node keeps serving), a mission file that isn't UTF-8.
 - `test_executive_node.py`: the node in-process against fake `PlanPath`/`ExecuteStep` servers, `/costmap/update`,
   TF, odometry and sensors. Covers a full run, `/goal_pose`, pre-emption and cancel (the step is cancelled before the
   next HALT), a safety latch (`ERROR_BLOCKED`), one `/safety/release` per goal, rejected goals, and the zone layer
@@ -210,20 +212,26 @@ steps:
 ```
 
 Validation is strict: unknown fields, unknown step types, numbers that aren't numbers (booleans included) or aren't
-finite, `seconds <= 0`, `goal_tolerance <= 0`, empty `steps`, a non-integer or negative `retries` and any other frame
-reject the start. A mission name may only hold letters, digits, `_` and `-`. A mission with `return_to_start` is
-rejected while `map → base_link` is unknown. `label` defaults to `(x, y)`, `wait <s> s` and `start`.
+finite (integers too large for a float included), goto `x`/`y` beyond ±10⁶ m, `seconds <= 0`, `goal_tolerance <= 0`,
+empty `steps`, a non-integer or negative `retries` and any other frame reject the start, and so do documents the
+parser can't take (nested too deeply, integers with too many digits, a mission file that isn't UTF-8). A mission name
+may only hold letters, digits, `_` and `-`. A mission with `return_to_start` is rejected while `map → base_link` is
+unknown. `label` defaults to `(x, y)`, `wait <s> s` and `start`. Any other error while handling `/mission/start` or
+`/mission/cancel` is logged and answered with `internal error: …`, so a bad request can't stop the node (it isn't
+respawned).
 
-**Failure policy.** A goto step fails when its goal isn't reached: rejected, aborted (`ERROR_NO_PATH`,
-`ERROR_BLOCKED`, …) or cancelled by someone else. `abort` fails the mission; `skip` marks the step `skipped` and goes
+**Failure policy.** A goto step fails when its goal isn't reached: rejected, or aborted (`ERROR_NO_PATH`,
+`ERROR_BLOCKED`, …). A pre-empted goal is not a failure, see below. `abort` fails the mission; `skip` marks the step `skipped` and goes
 on, and the mission ends `partial`; `retry` sends the same goal again up to `retries` more times (default 1), then
 aborts. Steps that were not run end `cancelled` (`not run`).
 
 **`/goal_pose` during a mission.** The executive treats a `/goal_pose` (a minimap click) like a new goal: it
 pre-empts the mission's action goal, which ends aborted with `ERROR_CANCELLED` (`pre-empted by a new goal`;
-aborted, not cancelled, because nobody cancelled it through the action). The mission manager counts that as a failed
-step under the mission's policy: `abort` ends the mission and the robot drives to the clicked goal, `skip` and `retry`
-send the next (or the same) goal, which pre-empts the clicked one in turn. Cancel the mission before clicking.
+aborted, not cancelled, because nobody cancelled it through the action). The operator's goal wins: whatever the
+policy, a result with `ERROR_CANCELLED` ends the mission `cancelled` with the message `pre-empted by another goal
+(/goal_pose)`, no retry and no skip, and the robot drives to the clicked goal. The manager's own cancels end the
+mission before their result arrives, so every `ERROR_CANCELLED` it sees comes from someone else (a `/goal_pose`, or
+another `NavigateToGoal` client's goal or cancel).
 
 ### State
 
@@ -268,6 +276,12 @@ ros2 service call /mission/cancel std_srvs/srv/Trigger
 ```
 
 ## Limitations
+
+- The mission manager has no step timeout or watchdog: if `/navigate_to_goal` dies during a goal, no result arrives
+  and the mission stays `running` until `/mission/cancel`. (The executive isn't respawned, so the stack's health check
+  shows it.)
+- `return_to_start` uses the latest `map → base_link` when the mission starts, without an age check, and reuses its
+  yaw. Start the mission only once the localization is current (after a sim reset, wait for the new pose).
 
 - The step check predicts the driven arc as the planned step plus a margin; it doesn't simulate the step
   controller. A robot that strays further than `zones.step_margin` + 2.5 cm (the controller aborts at 0.3 m
