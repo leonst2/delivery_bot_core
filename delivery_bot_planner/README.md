@@ -33,7 +33,9 @@ path, or no map received yet), `ERROR_TIMEOUT`. A cancelled goal ends as cancele
 direction, so the result encodes it:
 
 - The poses are spaced uniformly within each direction run (a stretch without a cusp), at most `path_resolution`
-  apart. Both ends of every run are poses, so **at a cusp the pose appears twice**: split the runs there.
+  apart. Both ends of every run are poses, so **at a cusp the pose appears twice**: split the runs there. The
+  pose also appears twice where a route guide follows the kinematic part (see Route guide), so no step crosses into
+  it (#84).
 - The yaw is the robot heading: in a reverse run the poses move against it.
 - Every run is at least `min_run_length` (0.25 m) long, unless the whole path is shorter (#43). A run of a few
   centimetres before a cusp is a step the robot can't drive: the step controller counts it as done within its 0.05 m
@@ -93,8 +95,10 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   `reuse.check_window` along the route; its heading is the route direction over 2 m, and the point is walked back
   cell by cell until that pose is collision-free on the window. Hybrid A* runs from the start to it (usual goal
   tolerance); a failed search is retried 5 m further back, three subgoals in all. The result is the kinematic path
-  followed by the rest of the route as poses (route headings, same spacing, no kinematics), so `/plan` shows the
-  whole route; `length` covers both, `cost`, `max_curvature` and `min_clearance` the kinematic part. The executive
+  followed by its end pose once more and the rest of the route as poses (route headings, same spacing, no
+  kinematics), so `/plan` shows the whole route. The repeated pose ends the kinematic part's last run as a cusp
+  would: a step across it would fail the step controller's reference check (the route's yaws don't match its
+  motion, #84); `length` covers both, `cost`, `max_curvature` and `min_clearance` the kinematic part. The executive
   moves only one step per plan, so it only drives the kinematic part: the node keeps where that part ends (not in the
   message), and a kept route is dropped (`route guide ahead (d m kinematic)`) once less than
   `route_guide.min_kinematic_ahead` of it is left ahead of the robot (at least `reuse.check_window` plus the farthest
@@ -219,11 +223,14 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   route dropped, blocked disks in `route_2d` (the start's cell stays open), the per-goal disks (a new goal or coarse
   map clears them, at most `max_blocked`), and `PlanResult::closest`.
 - `test_planner_node`: the node in-process (no map, plan and `/plan` with uniform spacing and the metrics, start from
-  TF, wrong goal frame, a goal outside the window with the route guide (to the goal, `length` with the route, a kept
-  route dropped near the end of its kinematic part), a coarse route blocked by a street (`ERROR_NO_PATH`) and through a
+  TF, wrong goal frame, a goal outside the window with the route guide (to the goal, `length` with the route, the
+  repeated pose before the route guide and every step before it passing the step controller's reference check (#84), a
+  kept route dropped near the end of its kinematic part), a coarse route blocked by a street (`ERROR_NO_PATH`) and through a
   crosswalk, the route guide's blocked passages (kept for the goal, cleared by a new coarse map)).
 - `test_steps` (pytest): `segment` on straight, S-curve and U-turn paths: exact step lengths, shorter last piece of a
-  run, never across a cusp, reverse direction, start mid-path and on a cusp, end of path, the `nav_msgs` wrapper.
+  run, never across a cusp, reverse direction, start mid-path and on a cusp, end of path, the `nav_msgs` wrapper; every
+  step the executive builds (first and joined steps, from any pose of a planned path) passes a port of the step
+  controller's reference check, the Augsburg steps into the route guide of #84 don't.
 
 **Benchmark** (`test_benchmark.cpp`, standing in for the #26 corpus): four city-like 100 × 100 m maps at 0.1 m (blocks,
 8 m streets, parked cars, clutter), 100 street-to-street queries with headings along the street (either direction,

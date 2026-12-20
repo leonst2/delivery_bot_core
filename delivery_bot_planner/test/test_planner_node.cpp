@@ -25,9 +25,13 @@
 #include <tf2_msgs/msg/tf_message.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
+#include "delivery_bot_geometry/angle.hpp"
+#include "delivery_bot_geometry/path.hpp"
+#include "delivery_bot_geometry/se2.hpp"
 #include "delivery_bot_planner/planner_node.hpp"
 
 using delivery_bot_interfaces::action::PlanPath;
+namespace dbg = delivery_bot_geometry;
 using namespace std::chrono_literals;
 
 namespace
@@ -42,6 +46,38 @@ geometry_msgs::msg::PoseStamped pose(const std::string & frame, double x, double
   p.pose.orientation.z = std::sin(yaw / 2.0);
   p.pose.orientation.w = std::cos(yaw / 2.0);
   return p;
+}
+
+dbg::Pose2 to_pose2(const geometry_msgs::msg::PoseStamped & p)
+{
+  return {p.pose.position.x, p.pose.position.y, 2.0 * std::atan2(p.pose.orientation.z, p.pose.orientation.w)};
+}
+
+// The step controller's reference check (Reference::from_poses in delivery_bot_step_controller/src/reference.rs) on
+// poses[first..last]: every interval becomes the arc whose chord it is and whose turn is the yaw change, the arcs are
+// chained from the first pose, and the result is the largest distance of a rebuilt pose to its pose. The controller
+// refuses a step above 2 cm (MAX_DEVIATION). Repeated poses (closer than 1e-6 m) are skipped, as there.
+double rebuild_error(const std::vector<geometry_msgs::msg::PoseStamped> & poses, std::size_t first, std::size_t last)
+{
+  dbg::Pose2 rebuilt = to_pose2(poses[first]);
+  double worst = 0.0;
+  for (std::size_t i = first; i < last; ++i) {
+    const dbg::Pose2 a = to_pose2(poses[i]);
+    const dbg::Pose2 b = to_pose2(poses[i + 1]);
+    const double chord = dbg::distance(a, b);
+    if (chord < 1e-6) {
+      continue;
+    }
+    const double turn = dbg::angle_diff(b.yaw, a.yaw);
+    const double mean = a.yaw + 0.5 * turn;
+    const double direction = (b.x - a.x) * std::cos(mean) + (b.y - a.y) * std::sin(mean) >= 0.0 ? 1.0 : -1.0;
+    const double half = 0.5 * turn;
+    const double sinc = std::abs(half) < 1e-4 ? 1.0 - half * half / 6.0 : std::sin(half) / half;
+    const double length = direction * chord / sinc;
+    rebuilt = dbg::advance(rebuilt, turn / length, length);
+    worst = std::max(worst, std::hypot(rebuilt.x - b.x, rebuilt.y - b.y));
+  }
+  return worst;
 }
 
 // 20 x 20 m at 0.1 m with a wall around it.
@@ -395,6 +431,20 @@ TEST_F(PlannerNodeTest, PlansToAGoalOutsideTheWindowOnTheCoarseMap)
   }
   EXPECT_NEAR(result.result->length, length, 0.05);
   EXPECT_GT(length, 30.0);
+  // delivery_bot_core#84: the route guide's poses have no kinematics, so a repeated pose separates them from the
+  // kinematic part as at a cusp: the executive cuts no step across. Every step (16 poses, 0.75 m) the executive can cut
+  // from the runs before it passes the step controller's reference check.
+  std::vector<std::size_t> repeated;
+  for (std::size_t i = 1; i < poses.size(); ++i) {
+    if (dbg::distance(to_pose2(poses[i - 1]), to_pose2(poses[i])) < 1e-9) {
+      repeated.push_back(i);
+    }
+  }
+  ASSERT_FALSE(repeated.empty());
+  const std::size_t route_start = repeated.back();  // the route guide is driven forward, without cusps
+  for (std::size_t i = 0; i + 1 < route_start; ++i) {
+    EXPECT_LE(rebuild_error(poses, i, std::min(i + 15, route_start - 1)), 0.02) << i;
+  }
 
   // 1 m on along the route: the kinematic part ahead (at most the 20 m window) is shorter than min_kinematic_ahead,
   // so the route isn't kept but searched again.

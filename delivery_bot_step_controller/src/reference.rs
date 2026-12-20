@@ -201,4 +201,29 @@ mod tests {
             Err(PathError::InconsistentHeading)
         );
     }
+
+    #[test]
+    fn rejects_a_step_into_the_route_guide() {
+        // delivery_bot_core#84 (Spawn_East -> Goal_West, Augsburg): the planner's kinematic part ends at the subgoal
+        // poses[5]; the route guide after it has no kinematics (it moves along pi, its yaw is 2.86 rad). A step
+        // across is refused; the kinematic part alone passes.
+        let poses = [
+            Pose2::new(110.597296, -20.772243, 2.808401),
+            Pose2::new(110.550068, -20.755898, 2.808401),
+            Pose2::new(110.502840, -20.739552, 2.808401),
+            Pose2::new(110.455612, -20.723207, 2.808401),
+            Pose2::new(110.408340, -20.706993, 2.823312),
+            Pose2::new(110.360573, -20.692307, 2.863293),
+            Pose2::new(110.310573, -20.692307, 2.863293),
+            Pose2::new(110.260573, -20.692307, 2.863293),
+            Pose2::new(110.210573, -20.692307, 2.863293),
+            Pose2::new(110.160573, -20.692307, 2.863293),
+            Pose2::new(110.110573, -20.692307, 2.863293),
+        ];
+        assert!(Reference::from_poses(&poses[..6]).is_ok());
+        assert_eq!(
+            Reference::from_poses(&poses),
+            Err(PathError::InconsistentHeading)
+        );
+    }
 }
