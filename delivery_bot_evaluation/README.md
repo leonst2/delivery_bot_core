@@ -37,9 +37,10 @@ ros2 run delivery_bot_evaluation metrics_recorder --bag <bag dir> --output-dir /
 | `/tracked_obstacles` | `delivery_bot_interfaces/TrackedObstacleArray` | tracking |
 | `/drive_cmd` | `delivery_bot_interfaces/AckermannCommand` | counted only (input check) |
 | `/map` | `nav_msgs/OccupancyGrid` (transient-local) | static clearance, when a map server publishes one. A chunked map's window moves (delivery_bot_core#73): the last 16 windows are kept, and each truth sample uses the newest one that contains it. |
+| `/map/zones` | `nav_msgs/OccupancyGrid` (transient-local) | zone violations (delivery_bot_core#78): the map server's zone window (`layers: [zones]`), cell values are zone codes. It follows the robot: every window is kept (the last 16), and each truth sample uses the newest one that arrived before it (arrival order, not stamps, as in the sim). Width 0 is "no zone layer". |
 | `/evaluation/live` (out) | `std_msgs/String` | JSON summary of the active run and the last report, 1 Hz |
 
-All inputs are subscribed reliable (`/grid_step/state` and `/map` transient-local).
+All inputs are subscribed reliable (`/grid_step/state`, `/map` and `/map/zones` transient-local).
 
 ### Runs
 
@@ -81,12 +82,13 @@ only between samples at most `interpolation_gap` apart. A metric without data is
 | `localization` | per `/pose` message: distance and abs yaw difference to the truth at its stamp. Count, mean, max |
 | `odometry` | `/odom` aligned to the truth at its first sample in the run (rigid transform), then compared to the truth at each stamp: final and max position error, final yaw error, `drift_per_metre` = final position error / true distance since that sample |
 | `tracking` | per `/tracked_obstacles` message: the `/ground_truth/dynamic_objects` sample nearest in time (≤ `truth_sync`). Greedy closest-first matching within `match_gate` (ties by truth id, then track id). `false_tracks` = unmatched tracks; `missed_tracks` = unmatched true objects within `tracking_range` of the true robot; `position_rmse_m` over matched pairs; both counts also per frame |
+| `zones` | zone violations, the same definitions as the sim's `MissionStats` (delivery_bot_sim#109, README "Zone violations"), so the leaf names match its `missions.jsonl`. Per truth sample in the run, against the `/map/zones` window in effect (see Topics); the interval to the previous sample (sim time, truth distance) is attributed to the later sample. A sample is **outside** when a cell of the footprint (`footprint_*`, the cells whose centre lies in the rectangle, lower edges inclusive, upper exclusive) has a code > 0 that is not in `zones_allowed`. The **centre** is the footprint centre (`footprint_center_x` ahead of `base_link`); its code is unknown when it is 0, the centre lies outside the window, or there is no window. `zone_outside_s`, `zone_outside_m` (≤ `path.driven_m`): time and distance outside; `zone_excursions`: transitions into outside (a run that starts outside counts 1); `zone_centre_outside_s`, `zone_centre_outside_m`: the same for a forbidden centre code; `zone_unknown_s`: time with an unknown centre code (never counted as outside); `has_zone_data`: some sample had a known centre code. Without it the values stay 0 and `notes` says so |
 | `cpu_s` | live only: per stack node (`delivery_bot_bringup.stack`, found by executable path and `__node:=` in `/proc/<pid>/cmdline`), utime + stime during the run. `null` from a bag or without `/proc`; `{}` when no stack node runs on this machine |
 
 ### Output
 
 `<output_dir>/run<index>_<start stamp ns>.json`, validated against [schema/run_metrics.schema.json](schema/run_metrics.schema.json)
-(`schema_version` 1; also installed to `share/delivery_bot_evaluation/schema/`). It also holds:
+(`schema_version` 2, which added `metrics.zones` and the `zones_allowed` parameter; also installed to `share/delivery_bot_evaluation/schema/`). It also holds:
 - the outcome and the goal
 - the parameters
 - per-topic message counts in the run (`inputs`)
@@ -122,6 +124,7 @@ A bag recorded next to the live recorder therefore gives the same report, apart 
 | `collision_merge` | 0.5 | s |
 | `clearance_search` | 3.0 | m |
 | `margin` | 0.5 | s, the evaluation window around a run and the reorder delay |
+| `zones_allowed` | `[3, 4, 6, 10]` | zone codes the robot may drive on; keep equal to the stack's `zones.allowed` (`delivery_bot_bringup` `common.yaml`, `test_zones.py` checks it). From a bag: `-p zones_allowed=3,4,6,10` |
 | `occupied_threshold` | 65 | `/map` cells at or above this are obstacles |
 
 ### Limits
@@ -130,3 +133,6 @@ A bag recorded next to the live recorder therefore gives the same report, apart 
   message doesn't carry it.
 - Static clearance needs a published `/map` (map server, core#12).
 - `planning_time` includes the action round trip and the executive's own processing.
+- Zone metrics need a map with a zone layer (`/map/zones`). They test cell centres, so a footprint overhang smaller than
+  about half a cell may go unreported. Only the last 16 zone windows are kept; a sample that arrived before all of them
+  has no window (unknown).
