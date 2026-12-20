@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.8)
 project(delivery_bot_geometry)
 
+# Optimised by default: colcon passes no build type, and the planner, controller and collision checker call into
+# this library in their hot loops.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
 find_package(ament_cmake REQUIRED)
 find_package(Eigen3 REQUIRED NO_MODULE)
 

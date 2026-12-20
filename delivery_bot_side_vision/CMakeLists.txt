@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.8)
 project(delivery_bot_side_vision)
 
+# Optimised by default: colcon passes no build type, and the node processes every side camera frame.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
