@@ -294,6 +294,18 @@ def test_cancel_during_a_wait_sends_no_goal_cancel():
     assert runner.state == 'cancelled'
 
 
+@pytest.mark.parametrize('policy', [{'policy': 'skip'}, {'policy': 'retry', 'retries': 5}, {'policy': 'abort'}])
+def test_a_pre_empted_goal_cancels_the_mission_whatever_the_policy(policy):
+    runner = ms.MissionRunner()
+    runner.start(mission([goto(1), goto(2)], on_failure=policy), 'm-1', None, 0.0)
+    effects = runner.goal_result(1, ms.GoalResult(False, 'ERROR_CANCELLED: pre-empted by a new goal', preempted=True),
+                                 1.0)
+    assert sends(effects) == []
+    state = last_state(effects)
+    assert (state['state'], state['message']) == ('cancelled', 'pre-empted by another goal (/goal_pose)')
+    assert statuses(runner) == ['cancelled', 'cancelled']
+
+
 def test_return_to_start_goes_to_the_start_pose():
     runner = ms.MissionRunner()
     m = mission([goto(5), {'type': 'return_to_start'}])

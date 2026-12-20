@@ -222,15 +222,29 @@ def test_retry_then_abort(ros):
     assert [s['status'] for s in state['steps']] == ['failed', 'cancelled']
 
 
-def test_a_goal_pre_empted_by_goal_pose_is_a_step_failure(ros):
+@pytest.mark.parametrize('policy', [{'policy': 'skip'}, {'policy': 'retry', 'retries': 3}])
+def test_a_goal_pre_empted_by_goal_pose_cancels_the_mission(ros, policy):
+    """An operator's /goal_pose wins: no retry, no skip."""
     world, add, _, start, _, wait_state = ros
     manager = add()
     world.outcomes = ['preempted']
+    assert start(manager, mission={'on_failure': policy, 'steps': [
+        {'type': 'goto', 'x': 5, 'y': 0}, {'type': 'goto', 'x': 6, 'y': 0}]}).accepted
+    state = wait_state('cancelled')
+    assert state['message'] == 'pre-empted by another goal (/goal_pose)'
+    assert [s['status'] for s in state['steps']] == ['cancelled', 'cancelled']
+    assert len(world.goals) == 1
+
+
+def test_a_failed_goal_is_a_step_failure_under_the_policy(ros):
+    world, add, _, start, _, wait_state = ros
+    manager = add()
+    world.outcomes = ['fail']
     assert start(manager, mission={'on_failure': {'policy': 'skip'}, 'steps': [
         {'type': 'goto', 'x': 5, 'y': 0}, {'type': 'goto', 'x': 6, 'y': 0}]}).accepted
     state = wait_state('partial')
     assert [s['status'] for s in state['steps']] == ['skipped', 'succeeded']
-    assert state['steps'][0]['message'] == 'ERROR_CANCELLED: pre-empted by a new goal'
+    assert state['steps'][0]['message'] == 'ERROR_NO_PATH: no path'
 
 
 @pytest.mark.parametrize('request_kwargs, error', [

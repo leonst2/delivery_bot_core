@@ -25,6 +25,7 @@ STEP_KEYS = {
 }
 NAME_PATTERN = re.compile(r'[A-Za-z0-9_-]+')  # a mission file name: no paths
 MAX_COORDINATE = 1e6  # m, |x| and |y| of a goto step
+PREEMPTED_MESSAGE = 'pre-empted by another goal (/goal_pose)'
 
 
 class MissionError(ValueError):
@@ -222,6 +223,7 @@ class GoalResult:
     steps: int = 0
     replans: int = 0
     yields: int = 0
+    preempted: bool = False  # ended because another goal (a /goal_pose) replaced it, not by our cancel
 
 
 @dataclass
@@ -293,6 +295,13 @@ class MissionRunner:
         run.yields += result.yields
         run.message = result.message
         effects = []
+        if result.preempted:
+            # An operator's goal wins over the mission, whatever the policy.
+            run.message = PREEMPTED_MESSAGE
+            self._end_step(StepStatus.CANCELLED, now)
+            self._close_rest(now)
+            self._finish(MissionState.CANCELLED, PREEMPTED_MESSAGE, effects)
+            return effects
         if result.success:
             self._end_step(StepStatus.SUCCEEDED, now)
             self._advance(now, effects)

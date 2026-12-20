@@ -45,8 +45,9 @@ def default_missions_dir() -> str:
 
 
 def goal_result(accepted: bool, status, result) -> ms.GoalResult:
-    """A NavigateToGoal outcome as a GoalResult. Only a succeeded goal with success counts as reached: a goal aborted
-    or cancelled by someone else (a /goal_pose that pre-empted it) is a failure like any other."""
+    """A NavigateToGoal outcome as a GoalResult. Only a succeeded goal with success counts as reached. A goal that
+    ended with ERROR_CANCELLED was pre-empted by another goal (a /goal_pose): our own cancels end the mission before
+    their result arrives, so the runner ignores those results."""
     if not accepted:
         return ms.GoalResult(False, 'NavigateToGoal rejected')
     if result is None:
@@ -56,7 +57,8 @@ def goal_result(accepted: bool, status, result) -> ms.GoalResult:
     message = result.message if ok or not result.message else f'{error}: {result.message}'
     if not ok and not result.message:
         message = error
-    return ms.GoalResult(ok, message, int(result.steps), int(result.replans), int(result.yields))
+    preempted = not ok and result.error_code == NavigateToGoal.Result.ERROR_CANCELLED
+    return ms.GoalResult(ok, message, int(result.steps), int(result.replans), int(result.yields), preempted)
 
 
 class MissionManager(Node):
