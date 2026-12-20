@@ -10,6 +10,8 @@
 
 #include <Eigen/Core>
 
+#include "delivery_bot_collision/distance_field.hpp"
+
 namespace delivery_bot_costmap
 {
 
@@ -83,6 +85,53 @@ void apply_zones(Grid & costs, const Grid & zones, const std::vector<int> & allo
     for (int x = 0; x < costs.width(); ++x) {
       if (forbidden[static_cast<std::uint8_t>(codes[costs.index(x, y)])]) {
         costs.set(x, y, kLethal);
+      }
+    }
+  }
+}
+
+void ZoneClearanceParams::validate() const
+{
+  if (cost < 0 || cost > 99) {
+    throw std::invalid_argument("ZoneClearanceParams: cost must be in 0 ... 99");
+  }
+  if (!(full_distance >= 0.0) || !(radius > full_distance) || !std::isfinite(radius)) {
+    throw std::invalid_argument("ZoneClearanceParams: need 0 <= full_distance < radius");
+  }
+}
+
+std::int8_t zone_clearance_cost(double distance, const ZoneClearanceParams & params)
+{
+  if (distance >= params.radius) {
+    return kFree;
+  }
+  if (distance <= params.full_distance) {
+    return static_cast<std::int8_t>(params.cost);
+  }
+  const double scaled = params.cost * (params.radius - distance) / (params.radius - params.full_distance);
+  return static_cast<std::int8_t>(std::ceil(scaled));
+}
+
+void apply_zone_clearance(
+  Grid & costs, const Grid & zones, const std::vector<int> & allowed, const ZoneClearanceParams & params)
+{
+  if (!same_geometry(costs, zones)) {
+    throw std::invalid_argument("apply_zone_clearance: the zone grid must have the map's geometry");
+  }
+  if (params.cost <= 0) {
+    return;
+  }
+  Grid forbidden(costs.width(), costs.height(), costs.resolution(), costs.origin_x(), costs.origin_y(), kFree);
+  apply_zones(forbidden, zones, allowed);
+  delivery_bot_collision::OccupancyRule rule;
+  rule.occupied_threshold = kLethal;
+  rule.unknown = delivery_bot_collision::UnknownPolicy::kFree;  // the map edge is no zone border
+  const auto field = delivery_bot_collision::compute_distance_field(forbidden, rule);
+  for (int y = 0; y < costs.height(); ++y) {
+    for (int x = 0; x < costs.width(); ++x) {
+      const std::int8_t c = zone_clearance_cost(field.at(x, y), params);
+      if (c > 0) {
+        costs.set(x, y, max_cost(costs.at(x, y), c));
       }
     }
   }

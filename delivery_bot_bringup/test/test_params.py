@@ -38,3 +38,15 @@ def test_costmap_planner_and_executive_allow_the_same_zones():
     assert allowed == common['/costmap']['ros__parameters']['zones.allowed']
     assert allowed == common['/executive']['ros__parameters']['zones.allowed']
     assert allowed == [3, 4, 6, 10]
+
+
+def test_costmap_and_planner_use_the_same_zone_clearance_band():
+    """delivery_bot_core#85: the coarse costs (planner) and the fine window (costmap) get the same band, and far shots
+    may not enter it."""
+    common = load('common.yaml')
+    planner = common['/planner']['ros__parameters']
+    costmap = common['/costmap']['ros__parameters']
+    for key in ('cost', 'full_distance', 'radius'):
+        assert planner[f'coarse.zones.clearance.{key}'] == costmap[f'zones.clearance.{key}']
+    assert 0 < costmap['zones.clearance.cost'] < 100
+    assert planner['far_shot_max_cost'] <= costmap['zones.clearance.cost']

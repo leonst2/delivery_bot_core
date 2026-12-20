@@ -246,6 +246,11 @@ private:
     for (const std::int64_t code : declare_parameter("zones.allowed", allowed_default)) {
       p.zones_allowed.push_back(static_cast<int>(std::clamp<std::int64_t>(code, -1, 101)));  // validate() rejects
     }
+    // Soft band next to forbidden zones (delivery_bot_core#85); keep it equal to the planner's coarse.zones.clearance.*.
+    p.zone_clearance.cost = static_cast<int>(std::clamp<std::int64_t>(
+      declare_parameter("zones.clearance.cost", static_cast<std::int64_t>(p.zone_clearance.cost)), -1, 100));
+    p.zone_clearance.full_distance = declare_parameter("zones.clearance.full_distance", p.zone_clearance.full_distance);
+    p.zone_clearance.radius = declare_parameter("zones.clearance.radius", p.zone_clearance.radius);
     return p;
   }
 

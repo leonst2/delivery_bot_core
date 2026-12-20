@@ -95,6 +95,7 @@ if(BUILD_TESTING)
     test/test_coarse_route.cpp
     test/test_route_guide.cpp
     test/test_start_escape.cpp
+    test/test_zone_clearance.cpp
     TIMEOUT 300
   )
   target_link_libraries(test_planner_core planner_core)

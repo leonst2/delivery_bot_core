@@ -91,6 +91,8 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
   p.steering_change_penalty = declare_parameter("steering_change_penalty", p.steering_change_penalty);
   p.cost_weight = declare_parameter("cost_weight", p.cost_weight);
   p.heuristic_weight = declare_parameter("heuristic_weight", p.heuristic_weight);
+  p.far_shot_max_cost = static_cast<int>(std::clamp<std::int64_t>(
+    declare_parameter("far_shot_max_cost", static_cast<std::int64_t>(p.far_shot_max_cost)), 0, 101));  // validated
   p.goal_xy_tolerance = declare_parameter("goal_xy_tolerance", p.goal_xy_tolerance);
   p.goal_yaw_tolerance = declare_parameter("goal_yaw_tolerance", p.goal_yaw_tolerance);
   p.min_run_length = declare_parameter("min_run_length", p.min_run_length);
@@ -113,6 +115,14 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions & options)
   for (const std::int64_t code : declare_parameter("zones.allowed", allowed_default)) {
     coarse_params_.zones_allowed.push_back(static_cast<int>(std::clamp<std::int64_t>(code, -1, 101)));  // validated
   }
+  // The zone clearance band (delivery_bot_core#85): keep it equal to the costmap's zones.clearance.*.
+  coarse_params_.zone_clearance.cost = static_cast<int>(std::clamp<std::int64_t>(
+    declare_parameter("coarse.zones.clearance.cost", static_cast<std::int64_t>(coarse_params_.zone_clearance.cost)), -1,
+    100));  // validated
+  coarse_params_.zone_clearance.full_distance =
+    declare_parameter("coarse.zones.clearance.full_distance", coarse_params_.zone_clearance.full_distance);
+  coarse_params_.zone_clearance.radius =
+    declare_parameter("coarse.zones.clearance.radius", coarse_params_.zone_clearance.radius);
   coarse_params_.validate();
   // Goals outside the window: a 2D route on the coarse map, Hybrid A* only in the window (delivery_bot_core#65).
   route_params_.enabled = declare_parameter("route_guide.enabled", route_params_.enabled);

@@ -219,8 +219,11 @@ private:
     // (parking, turning around) are cusps fair game.
     // Refined towards the goal (which may be next to a wall) and, from the start node, towards the robot's pose.
     const dbc::SweepRefine refine{index == 0, true};
+    // Far from the goal, a straight shot along a zone border is cheaper than the open nodes' weighted estimate even
+    // with the zone clearance band's cost (#85), so it would win; it may not enter cells that expensive.
     if (
       (!near && !params_.far_shots_with_cusps && shot.path.cusp_count() > 0) ||
+      (!near && planner_.path_max_cost(shot.path) >= params_.far_shot_max_cost) ||
       planner_.checker().path_in_collision(shot.path, refine)) {
       return;
     }
@@ -352,6 +355,9 @@ HybridAStar::HybridAStar(std::shared_ptr<const dbc::CollisionChecker> checker, P
   if (!(params_.reverse_penalty >= 1.0) || !(params_.heuristic_weight >= 1.0) || !(params_.cost_sample_step > 0.0)) {
     throw std::invalid_argument("HybridAStar: need reverse_penalty >= 1, heuristic_weight >= 1, cost_sample_step > 0");
   }
+  if (params_.far_shot_max_cost < 1 || params_.far_shot_max_cost > 100) {
+    throw std::invalid_argument("HybridAStar: need 1 <= far_shot_max_cost <= 100");
+  }
   // The lattice's own runs are whole primitives, so they can't be held to more than one primitive.
   if (!(params_.min_run_length > 0.0) || params_.min_run_length > params_.motion.arc_length) {
     throw std::invalid_argument("HybridAStar: need 0 < min_run_length <= primitive arc_length");
@@ -413,6 +419,22 @@ double HybridAStar::path_cost(const dbg::Path & path) const
     curvature = seg.curvature;
   }
   return cost;
+}
+
+double HybridAStar::path_max_cost(const dbg::Path & path) const
+{
+  // The same samples as segment_cost: evenly spaced after each segment's start.
+  double highest = 0.0;
+  for (std::size_t i = 0; i < path.segments().size(); ++i) {
+    const dbg::Segment & seg = path.segments()[i];
+    const dbg::Pose2 start = path.segment_start_pose(i);
+    const double length = std::abs(seg.length);
+    const auto samples = static_cast<int>(std::max(1.0, std::ceil(length / params_.cost_sample_step)));
+    for (int k = 1; k <= samples; ++k) {
+      highest = std::max(highest, cost_at(dbg::advance(start, seg.curvature, seg.direction() * length * k / samples)));
+    }
+  }
+  return highest * 100.0;
 }
 
 const DistanceHeuristic & HybridAStar::heuristic_for(const dbg::Pose2 & goal)

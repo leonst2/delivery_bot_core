@@ -126,9 +126,14 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   in the costmap. The coarse costs are recomputed when the coarse map or its zones arrive, once both have the same
   geometry (until then the previous costs stay). The sim downsampled the coarse zones with "allowed wins", so narrow
   crosswalks stay open at 0.25 m. If the allowed zones don't connect start and goal, the result is `ERROR_NO_PATH`.
+  Both also carry the costmap's zone clearance band (delivery_bot_core#85, `coarse.zones.clearance.*` for the coarse
+  costs), so paths keep the footprint off zone borders where there is room. Reeds-Shepp shots farther from the goal
+  than `analytic_radius` may not pass cells of `far_shot_max_cost` (90, the band's cost) or more: under the weighted
+  heuristic a straight shot along a border was still cheaper than the open nodes' estimates, so it won despite the
+  band. Near the goal, and for the lattice motions, the band is only a cost.
   The executive also moves goals out of forbidden zones before it plans, and checks every step against the zone
   layer before the robot drives it (delivery_bot_core#66, see its README).
-- **Start escape:** paths may graze a zone border with the padded footprint, so after a step with a few cm of tracking
+- **Start escape:** paths may still come close to a zone border where the passage is narrow, so after a step with a few cm of tracking
   error the padded footprint can overlap forbidden zone cells: the start is in collision and every replan would fail
   with `ERROR_INVALID_START`. If every obstacle cell under the start's footprint is a forbidden zone cell on
   `zones_topic` (and the footprint stays inside the map), the search runs once with the forbidden zone cells under
@@ -182,6 +187,8 @@ Hybrid-A* over (x, y, heading bin, driving direction):
 | `reuse.check_window` | 5.0 m | stretch of a kept route that must be collision-free (from the robot) |
 | `coarse_map_topic` | `/map/coarse` | coarse map of a chunked map; empty: none |
 | `coarse.occupied_threshold`, `coarse.inflation.radius`, `coarse.inflation.decay` | 65, 1.0 m, 3.0 1/m | the coarse map's costs; keep them equal to the costmap's `occupied_threshold` and `inflation.*` |
+| `coarse.zones.clearance.cost`, `coarse.zones.clearance.full_distance`, `coarse.zones.clearance.radius` | 90, 0.5 m, 0.7 m | the coarse costs' zone clearance band; keep it equal to the costmap's `zones.clearance.*` |
+| `far_shot_max_cost` | 90 | Reeds-Shepp shots farther than `analytic_radius` from the goal may not pass costmap cells this expensive (1 ... 100; 100: no limit) |
 | `coarse_zones_topic` | `/map/zones/coarse` | zone layer of the coarse map; empty: none |
 | `route_guide.enabled` | true | goals outside the window: 2D route on the coarse map, Hybrid A* only in the window (false: Hybrid A* on the coarse map) |
 | `route_guide.window_margin` | 10.0 m | the subgoal's distance to the window edge |

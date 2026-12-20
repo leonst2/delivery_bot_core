@@ -66,6 +66,7 @@ void CostmapParams::validate() const
   }
   inflation().validate();
   prediction.validate();
+  zone_clearance.validate();
   for (const int code : zones_allowed) {
     if (code < 0 || code > 100) {
       throw std::invalid_argument("CostmapParams: zone codes must be in 0 ... 100");
@@ -127,6 +128,9 @@ void Costmap2D::set_static_map(const Grid & map, const Grid * zones)
         costs.set(x, y, max_cost(costs.at(x, y), c));
       }
     }
+  }
+  if (zones != nullptr) {
+    apply_zone_clearance(costs, *zones, params_.zones_allowed, params_.zone_clearance);
   }
   static_costs_ = std::move(costs);
   master_ = static_costs_;

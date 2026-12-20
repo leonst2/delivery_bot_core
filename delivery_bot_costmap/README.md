@@ -36,6 +36,7 @@ static map, the sensed obstacles and the predicted paths of tracked obstacles.
 | Prediction, disc | 100 within `radius + k_sigma · σ_max` of a track (σ_max² = largest eigenvalue of its position covariance) |
 | Prediction, corridor | the same radius swept to `predicted_position`: `cost_start` at the track, falling linearly to `cost_end` at the prediction. Not for tracks slower than `stationary_speed` |
 | Inflation | around every lethal cell: ≤ 99, falling exponentially (`inflation.decay`) to 0 at `inflation.radius` (`delivery_bot_collision` inflation with inscribed radius 0) |
+| Zone clearance | around forbidden zone cells only (delivery_bot_core#85): `zones.clearance.cost` (90) up to `zones.clearance.full_distance` (0.5 m, from the zone cell centres), falling linearly to 0 at `zones.clearance.radius` (0.7 m); combined with the inflation by maximum. Part of the static layer and its cache |
 
 Only real obstacles, and the forbidden zones, are lethal. The planner's footprint check decides about collisions, so `common.yaml` sets the
 planner's `occupied_threshold` to 100. Inflation and corridors only add path cost. When to wait for a crossing
@@ -49,6 +50,15 @@ not. The zones apply only while `/map/zones` has `/map`'s geometry (origin, reso
 the zone window right before the map window, but they may arrive in either order: until the matching one arrives the
 previous costs stay (heartbeat WARN `waiting for /map/zones matching /map`), and the static layer is rebuilt once
 both match. A map without zone layer (no `/map/zones`, or width 0) has no zone costs.
+
+The zone clearance band (delivery_bot_core#85) keeps paths off zone borders. The planner samples the costmap at the
+footprint centroid, which is 0.32 m from the padded footprint's sides. The inflation alone costs only about 35 there,
+against about 17 at 0.2 m clearance, which is less than a path along the middle of a gently curved sidewalk pays in
+steering. Smoothed paths and Reeds-Shepp shots therefore grazed the border (planner log `min clearance 0.000 m`). With
+the band, the centroid pays 90 within 0.5 m of a zone (footprint clearance below about 0.15 m), and nothing extra from
+0.7 m on (0.35 m), so a 2 m sidewalk is driven in its middle. The band never becomes lethal: a passage narrower than
+the band stays plannable, only at a higher cost, and the executive's goal snapping (#76) is unaffected. Cost 0 turns
+it off. Keep it equal to the planner's `coarse.zones.clearance.*`.
 
 ## `/costmap/update`
 
@@ -84,6 +94,7 @@ outside CI. A window switch costs the static layer once (`GlobalUpdateOfAChunked
 | --- | --- | --- |
 | `occupied_threshold` | `65` | map and occupancy values ≥ this are obstacles |
 | `zones.enabled`, `zones.allowed` | `true`, `[3, 4, 6, 10]` | subscribe `/map/zones`; the zone codes the robot may drive on. Keep `zones.allowed` equal to the planner's |
+| `zones.clearance.cost`, `zones.clearance.full_distance`, `zones.clearance.radius` | `90`, `0.5`, `0.7` | the zone clearance band (0 ≤ cost ≤ 99, 0 ≤ full distance < radius, m); keep it equal to the planner's `coarse.zones.clearance.*` |
 | `inflation.radius`, `inflation.decay` | `1.0`, `3.0` | m where the inflation cost reaches 0; 1/m decay |
 | `prediction.k_sigma` | `2.0` | disc growth per σ of the position uncertainty |
 | `prediction.cost_start`, `prediction.cost_end` | `90`, `20` | corridor cost at the track and at its prediction (1 ≤ end ≤ start ≤ 99) |
@@ -110,7 +121,7 @@ colcon build --packages-up-to delivery_bot_costmap
 colcon test --packages-select delivery_bot_costmap && colcon test-result --verbose
 ```
 
-- gtests: each layer (also the zone layer) and the combination, inflation, the regional update against a full recomputation, the window,
+- gtests: each layer (also the zone layer and its clearance band) and the combination, inflation, the regional update against a full recomputation, the window,
   the barrier, and the performance.
 - `test_node.py`: the node against fake `/map`, occupancy, tracks and TF, including an update that waits for the
   barrier and one that times out; forbidden zones, the wait for matching zones, and a map without zone layer.
