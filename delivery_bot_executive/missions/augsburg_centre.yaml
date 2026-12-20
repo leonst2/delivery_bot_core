@@ -1,0 +1,9 @@
+# Augsburg city (delivery_bot_sim CitySim, map "augsburg"). Start the robot at Spawn_Centre (map -105.5, 54.5).
+# Poses are the sim's named goal points (City/Waypoints) in the map frame: x = Unity z, y = -Unity x, yaw = -Unity yaw.
+name: augsburg_centre
+frame: map
+on_failure: {policy: retry, retries: 2}
+steps:
+  - {type: goto, label: Goal_Centre, x: 39.5, y: -124.5, yaw: -1.7261}
+  - {type: wait, label: hand over, seconds: 10.0}
+  - {type: return_to_start, label: back to Spawn_Centre}

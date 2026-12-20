@@ -1,0 +1,12 @@
+# Augsburg city (delivery_bot_sim CitySim, map "augsburg"). Start the robot at Spawn_West (map -212.5, 101.5).
+# Two stops at the sim's named points (City/Waypoints, map frame), a failed stop is skipped.
+name: augsburg_west
+frame: map
+goal_tolerance: 0.3
+on_failure: {policy: skip}
+steps:
+  - {type: goto, label: Goal_West, x: -103.5, y: 84.5, yaw: -0.192}
+  - {type: wait, label: first drop-off, seconds: 5.0}
+  - {type: goto, label: Spawn_Centre, x: -105.5, y: 54.5, yaw: -1.7261}
+  - {type: wait, label: second drop-off, seconds: 5.0}
+  - {type: return_to_start, label: back to Spawn_West}
