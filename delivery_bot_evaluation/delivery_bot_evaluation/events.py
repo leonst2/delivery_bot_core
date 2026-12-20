@@ -19,9 +19,10 @@ STATE = '/grid_step/state'
 TRACKS = '/tracked_obstacles'
 DRIVE_CMD = '/drive_cmd'
 MAP = '/map'
+ZONES = '/map/zones'
 
 # Tie-break for equal stamps: the run boundary (state) first, then the plan, then the samples.
-TOPICS = (MAP, STATE, PLAN, TRUTH, OBJECTS, POSE, ODOM, TRACKS, COLLISIONS, DRIVE_CMD)
+TOPICS = (MAP, ZONES, STATE, PLAN, TRUTH, OBJECTS, POSE, ODOM, TRACKS, COLLISIONS, DRIVE_CMD)
 TOPIC_ORDER = {topic: index for index, topic in enumerate(TOPICS)}
 
 # GridStepState constants (delivery_bot_interfaces/msg/GridStepState.msg).
@@ -72,6 +73,16 @@ class OccupancyMap:
     resolution: float
     origin: Pose2
     occupied: object = field(repr=False)
+
+
+@dataclass(frozen=True, eq=False)
+class ZoneMap:
+    """A /map/zones window: `codes[row, col]` (numpy int8, height x width), row 0 at the lowest y. The origin is the
+    lower left corner of cell (0, 0); the window is assumed unrotated, as the map server's are."""
+
+    resolution: float
+    origin: Pose2
+    codes: object = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -125,4 +136,20 @@ def convert(topic: str, msg, occupied_threshold: int = 65) -> Event | None:
         cells = np.asarray(msg.data, dtype=np.int16).reshape(int(info.height), int(info.width))
         return Event(stamp, topic, OccupancyMap(float(info.resolution), pose2(info.origin),
                                                 cells >= occupied_threshold))
+    if topic == ZONES:
+        return Event(stamp, topic, zone_map(msg))
     return None
+
+
+def zone_map(msg) -> ZoneMap | None:
+    """The zone window of a /map/zones message; None for "no window" (width 0 is the map server's "no zone layer",
+    and like the sim's MissionStats.SetZoneWindow a window without cells, a bad resolution or origin, or too little
+    data counts as none). Extra data beyond width x height is ignored."""
+    info = msg.info
+    width, height, resolution = int(info.width), int(info.height), float(info.resolution)
+    x, y = float(info.origin.position.x), float(info.origin.position.y)
+    if (width <= 0 or height <= 0 or not resolution > 0.0 or not all(map(math.isfinite, (x, y, resolution)))
+            or len(msg.data) < width * height):
+        return None
+    codes = np.asarray(msg.data, dtype=np.int8)[:width * height].reshape(height, width)
+    return ZoneMap(resolution, Pose2(x, y, yaw_of(info.origin.orientation)), codes)

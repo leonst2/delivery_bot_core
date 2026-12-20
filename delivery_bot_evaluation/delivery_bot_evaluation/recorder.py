@@ -40,7 +40,8 @@ DEFAULT_OCCUPIED = 65  # /map cells at or above this are obstacles
 def message_types() -> dict:
     return {ev.TRUTH: Odometry, ev.OBJECTS: TrackedObstacleArray, ev.COLLISIONS: CollisionEvent,
             ev.POSE: PoseWithCovarianceStamped, ev.ODOM: Odometry, ev.PLAN: Path, ev.STATE: GridStepState,
-            ev.TRACKS: TrackedObstacleArray, ev.DRIVE_CMD: AckermannCommand, ev.MAP: OccupancyGrid}
+            ev.TRACKS: TrackedObstacleArray, ev.DRIVE_CMD: AckermannCommand, ev.MAP: OccupancyGrid,
+            ev.ZONES: OccupancyGrid}
 
 
 def headline(result: dict) -> str:
@@ -66,7 +67,8 @@ class Recorder(Node):
     def __init__(self, **kwargs):
         super().__init__('metrics_recorder', **kwargs)
         defaults = Params()
-        values = {f.name: self.declare_parameter(f.name, getattr(defaults, f.name)).value for f in fields(Params)}
+        values = {f.name: self.declare_parameter(f.name, _ros_value(getattr(defaults, f.name))).value
+                  for f in fields(Params)}
         self.params = Params(**values)
         self.output_dir = self.declare_parameter('output_dir', DEFAULT_OUTPUT).value
         timeout = self.declare_parameter('run_timeout_s', DEFAULT_TIMEOUT).value
@@ -77,7 +79,7 @@ class Recorder(Node):
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
         stream = QoSProfile(depth=500, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.RELIABLE)
         for topic, msg_type in message_types().items():
-            qos = latched if topic in (ev.STATE, ev.MAP) else stream
+            qos = latched if topic in (ev.STATE, ev.MAP, ev.ZONES) else stream
             self.create_subscription(msg_type, topic, lambda m, t=topic: self._on_message(t, m), qos)
         self.live_pub = self.create_publisher(String, LIVE_TOPIC, 10)
         steady = Clock(clock_type=ClockType.STEADY_TIME)
@@ -121,15 +123,24 @@ def run_live(args: list[str]):
 # ---- bag -------------------------------------------------------------------------------------------------------
 
 
+def _ros_value(value):
+    """A Params default as a ROS parameter value (a tuple becomes an integer array)."""
+    return list(value) if isinstance(value, tuple) else value
+
+
 def parse_overrides(pairs: list[str]) -> dict:
-    """name=value pairs for Params fields, converted to the field's type."""
+    """name=value pairs for Params fields, converted to the field's type (a tuple from comma-separated integers,
+    e.g. zones_allowed=3,4,6,10)."""
     types = {f.name: type(getattr(Params(), f.name)) for f in fields(Params)}
     out = {}
     for pair in pairs:
         name, _, value = pair.partition('=')
         if name not in types:
             raise SystemExit(f'unknown parameter {name}; known: {", ".join(sorted(types))}')
-        out[name] = types[name](value)
+        if types[name] is tuple:
+            out[name] = tuple(int(v) for v in value.split(',') if v.strip())
+        else:
+            out[name] = types[name](value)
     return out
 
 

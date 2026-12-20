@@ -115,7 +115,7 @@ def test_live_and_bag_give_the_same_report(ros, tmp_path):
     latched = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE,
                          durability=DurabilityPolicy.TRANSIENT_LOCAL)
     stream = QoSProfile(depth=1000, reliability=ReliabilityPolicy.RELIABLE)
-    pubs = {topic: feeder.create_publisher(t, topic, latched if topic in (ev.STATE, ev.MAP) else stream)
+    pubs = {topic: feeder.create_publisher(t, topic, latched if topic in (ev.STATE, ev.MAP, ev.ZONES) else stream)
             for topic, t in recorder.message_types().items()}
     clock = feeder.create_publisher(Clock, '/clock', 10)
     live = []
@@ -168,9 +168,17 @@ def test_bag_with_a_wall_clock_map_and_stale_latched_states(tmp_path):
     stale = [(ev.STATE, to_msg(ev.Event(e.stamp + 60 * 1_000_000_000, ev.STATE, e.data)), 1)
              for e in [state(0, ev.MOVE_ONE_STEP)]]
     reset = [(ev.STATE, to_msg(state(0, ev.FAILED)), 2)]
-    messages = [(ev.MAP, grid, 0)] + stale + reset + recording()
+    zones = OccupancyGrid()  # wall-clock stamp too, all sidewalk (code 3) around the run (delivery_bot_core#78)
+    zones.header = grid.header
+    zones.info.resolution, zones.info.width, zones.info.height = 0.5, 20, 20
+    zones.info.origin.position.x = zones.info.origin.position.y = -5.0
+    zones.info.origin.orientation.w = 1.0
+    zones.data = [3] * 400
+    messages = [(ev.MAP, grid, 0), (ev.ZONES, zones, 0)] + stale + reset + recording()
     write_bag(tmp_path / 'bag', messages)
     results = recorder.evaluate_bag(str(tmp_path / 'bag'), Params())
     assert [r['outcome'] for r in results] == ['done']
     assert results[0]['metrics']['time_to_goal_s'] == pytest.approx(8.2)
     assert results[0]['metrics']['clearance']['static_min_m'] == pytest.approx(Params().clearance_search)
+    z = results[0]['metrics']['zones']
+    assert z['has_zone_data'] is True and z['zone_unknown_s'] == 0.0 and z['zone_outside_s'] == 0.0

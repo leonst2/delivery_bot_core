@@ -12,7 +12,8 @@ from delivery_bot_evaluation import events as ev
 from delivery_bot_evaluation import metrics, report
 from delivery_bot_evaluation.runs import Run, RunSegmenter
 
-MAX_GRIDS = 16  # /map windows kept for the static clearance
+MAX_GRIDS = 16  # /map windows kept for the static clearance, and /map/zones windows for the zone metrics
+LATCHED = (ev.MAP, ev.ZONES)
 
 
 class Evaluator:
@@ -26,9 +27,12 @@ class Evaluator:
         # Every /map seen, newest last: a chunked map's window moves with the robot (delivery_bot_core#73), so a run
         # may span several. Bounded: the oldest are dropped.
         self.grids: list[ev.OccupancyMap] = []
+        # Every /map/zones window (None: "no window") with its arrival seq, newest last; each truth sample uses the
+        # newest that arrived before it, as the sim's recorder does. Bounded like the grids.
+        self.zones: list[tuple[int, ev.ZoneMap | None]] = []
         self.buffer: list[ev.Event] = []
         self.pending: list[tuple[Run, dict | None, dict | None]] = []  # (run, cpu at start, cpu at end)
-        self.latest: int | None = None  # newest stamp of any input except /map
+        self.latest: int | None = None  # newest stamp of any input except /map and /map/zones
         self.clock: int | None = None  # newest /ground_truth/odom stamp: stream time without a /clock (bags)
         self.reports: list[dict] = []
         self._cpu_start: dict | None = None
@@ -39,12 +43,14 @@ class Evaluator:
     def add(self, event: ev.Event):
         event = ev.Event(event.stamp, event.topic, event.data, self._seq)
         self._seq += 1
-        if event.topic != ev.MAP and (self.latest is None or event.stamp > self.latest):
+        if event.topic not in LATCHED and (self.latest is None or event.stamp > self.latest):
             self.latest = event.stamp  # a latched map may carry any stamp (even wall time), so it doesn't count
         if event.topic == ev.TRUTH and (self.clock is None or event.stamp > self.clock):
             self.clock = event.stamp
         if event.topic == ev.MAP:
             self.grids = [*self.grids[-(MAX_GRIDS - 1):], event.data]
+        elif event.topic == ev.ZONES:
+            self.zones = [*self.zones[-(MAX_GRIDS - 1):], (event.seq, event.data)]
         elif event.topic == ev.STATE:
             before = self.segmenter.active
             self._closed(self.segmenter.feed(event.stamp, event.data))
@@ -103,8 +109,8 @@ class Evaluator:
         cpu = None
         if cpu_start is not None and cpu_end is not None:
             cpu = {node: max(cpu_end[node] - cpu_start[node], 0.0) for node in sorted(cpu_end) if node in cpu_start}
-        values, notes = metrics.compute(run, window, self.grids, self.params, cpu)
-        counts = {topic: 0 for topic in ev.TOPICS if topic not in (ev.MAP, ev.STATE)}
+        values, notes = metrics.compute(run, window, self.grids, self.params, cpu, self.zones)
+        counts = {topic: 0 for topic in ev.TOPICS if topic not in (*LATCHED, ev.STATE)}
         for e in window:
             if run.start <= e.stamp <= run.end:
                 counts[e.topic] = counts.get(e.topic, 0) + 1
