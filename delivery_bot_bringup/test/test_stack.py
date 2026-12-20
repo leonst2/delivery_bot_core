@@ -68,3 +68,12 @@ def test_viz_turns_on_the_debug_markers_of_planner_and_step_controller():
         assert node_parameters(by_name[name], shared, viz=True) == ['common.yaml', {'viz': True}]
         assert node_parameters(by_name[name], shared) == ['common.yaml']
     assert node_parameters(by_name['odometry'], shared, viz=True) == ['common.yaml']
+
+
+def test_mission_manager_starts_with_the_executive_and_is_not_restarted():
+    by_name = {node.name: node for node in NODES}
+    manager = by_name['mission_manager']
+    assert (manager.stage, manager.package, manager.executable) == ('executive', 'delivery_bot_executive',
+                                                                    'mission_manager')
+    assert not manager.respawn and not by_name['executive'].respawn
+    assert 'mission_manager' in names(select_stages())

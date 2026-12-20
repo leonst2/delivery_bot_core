@@ -1,7 +1,7 @@
 """The nodes of the stack, in start order.
 
-Every node lives in its own package. Until its card lands, the package's executable is a stub that only publishes
-heartbeats.
+Every component lives in its own package (the executive and the mission manager share delivery_bot_executive).
+Until its card lands, the package's executable is a stub that only publishes heartbeats.
 """
 
 from dataclasses import dataclass
@@ -41,6 +41,8 @@ NODES = (
     StackNode('safety', 'planning', 'delivery_bot_safety', 'safety'),  # core#20
     # Not restarted: a new executive doesn't know the interrupted mission, so a crash has to stay visible.
     StackNode('executive', 'executive', 'delivery_bot_executive', 'executive', respawn=False),  # core#21
+    # Not restarted either: a restarted mission manager would have lost the running mission.
+    StackNode('mission_manager', 'executive', 'delivery_bot_executive', 'mission_manager', respawn=False),  # core#22
 )
 
 
