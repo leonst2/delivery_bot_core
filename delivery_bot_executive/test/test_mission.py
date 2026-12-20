@@ -89,6 +89,11 @@ def test_parse_everything():
     ({'steps': [{'type': 'wait', 'seconds': 0}]}, '"seconds" must be > 0'),
     ({'steps': [{'type': 'wait', 'seconds': -1}]}, '"seconds" must be > 0'),
     ({'steps': [{'type': 'return_to_start', 'x': 1}]}, 'unknown field(s) x'),
+    ({'steps': [goto(10 ** 400)]}, '"x" must be finite'),  # int too large for a float
+    ({'steps': [goto(0)], 'goal_tolerance': 10 ** 400}, '"goal_tolerance" must be finite'),
+    ({'steps': [{'type': 'wait', 'seconds': 10 ** 400}]}, '"seconds" must be finite'),
+    ({'steps': [goto(1e6 + 1)]}, '"x" must be within'),
+    ({'steps': [goto(0, -2e6)]}, '"y" must be within'),
 ])
 def test_invalid_missions_are_rejected(data, error):
     with pytest.raises(ms.MissionError) as info:
@@ -112,6 +117,30 @@ def test_bad_json_and_yaml_are_mission_errors():
     with pytest.raises(ms.MissionError, match='YAML'):
         ms.parse_mission_yaml('steps: [', 0.25, 'f')
     assert ms.parse_mission_yaml('steps: [{type: goto, x: 0, y: 0}]', 0.25, 'file').name == 'file'
+
+
+def test_coordinates_up_to_the_bound_are_accepted():
+    assert mission([goto(1e6, -1e6)]).steps[0].pose == Pose2(1e6, -1e6, 0.0)
+
+
+@pytest.mark.parametrize('text', [
+    '{"steps": [{"type": "goto", "x": ' + '9' * 5000 + ', "y": 0}]}',  # more digits than int() allows
+    '[' * 100000,  # nested too deeply
+    '{"steps": ' + '[' * 100000 + ']' * 100000 + '}',
+])
+def test_json_that_would_crash_the_parser_is_a_mission_error(text):
+    with pytest.raises(ms.MissionError, match='mission_json'):
+        ms.parse_mission_json(text, 0.25)
+
+
+@pytest.mark.parametrize('text', [
+    '[' * 100000,
+    'a: ' + '[' * 100000,
+    'steps: [{type: goto, x: ' + '9' * 5000 + ', y: 0}]',
+])
+def test_yaml_that_would_crash_the_parser_is_a_mission_error(text):
+    with pytest.raises(ms.MissionError):
+        ms.parse_mission_yaml(text, 0.25, 'f')
 
 
 @pytest.mark.parametrize('name', ['../etc/passwd', 'a/b', '', 'a b', 'x.yaml'])

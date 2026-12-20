@@ -120,9 +120,22 @@ class MissionManager(Node):
         except OSError as e:
             raise ms.MissionError(f'no mission {name!r} in {self.missions_dir or "(no missions_dir)"}: '
                                   f'{e.strerror}') from e
+        except UnicodeDecodeError as e:
+            raise ms.MissionError(f'mission {name!r}: {path} is not UTF-8 ({e.reason} at byte {e.start})') from e
         return ms.parse_mission_yaml(text, self.goal_tolerance, name)
 
     def _on_start(self, request, response):
+        try:
+            return self._start(request, response)
+        except Exception as e:  # noqa: BLE001  a bad request must not take the node down (it isn't respawned)
+            self.get_logger().error(f'/mission/start failed (name {request.name!r}, '
+                                    f'{len(request.mission_json)} chars of mission_json): {type(e).__name__}: {e}')
+            response.accepted = False
+            response.message = f'internal error: {type(e).__name__}: {e}'
+            response.mission_id = ''
+            return response
+
+    def _start(self, request, response):
         if self.runner.running():
             response.accepted = False
             response.message = f'mission {self.runner.mission_id} running, cancel first'
@@ -150,6 +163,15 @@ class MissionManager(Node):
         return response
 
     def _on_cancel(self, request, response):
+        try:
+            return self._cancel(response)
+        except Exception as e:  # noqa: BLE001  see _on_start
+            self.get_logger().error(f'/mission/cancel failed: {type(e).__name__}: {e}')
+            response.success = False
+            response.message = f'internal error: {type(e).__name__}: {e}'
+            return response
+
+    def _cancel(self, response):
         if not self.runner.running():
             response.success = False
             response.message = 'no mission running'

@@ -108,8 +108,8 @@ def ros():
     thread = threading.Thread(target=world_executor.spin, daemon=True)
     thread.start()
 
-    def add_manager(*overrides):
-        node = MissionManager(parameter_overrides=[Parameter('missions_dir', value=MISSIONS_DIR), *overrides])
+    def add_manager(*overrides, missions_dir=MISSIONS_DIR):
+        node = MissionManager(parameter_overrides=[Parameter('missions_dir', value=missions_dir), *overrides])
         nodes.append(node)
         manager_executor.add_node(node)
         return node
@@ -258,3 +258,34 @@ def test_return_to_start_without_a_pose_is_rejected(ros):
     assert 'needs the start pose' in response.message
     ok = start(manager, mission={'steps': [{'type': 'goto', 'x': 1, 'y': 1}]}, wait_for_tf=False)
     assert ok.accepted  # a mission without return_to_start doesn't need it
+
+
+@pytest.mark.parametrize('text', [
+    '{"steps": [{"type": "goto", "x": ' + '9' * 400 + ', "y": 0}]}',  # int too large for a float
+    '{"steps": [{"type": "goto", "x": ' + '9' * 5000 + ', "y": 0}]}',  # more digits than int() allows
+    '[' * 100000,  # nested too deeply
+])
+def test_a_crashing_payload_is_rejected_and_the_node_keeps_serving(ros, text):
+    world, add, spin_until, _, _, wait_state = ros
+    manager = add()
+    spin_until(world.start_client.service_is_ready)
+    future = world.start_client.call_async(StartMission.Request(mission_json=text))
+    spin_until(future.done)
+    assert not future.result().accepted
+    assert future.result().message.startswith('mission_json:') or 'must be finite' in future.result().message
+    ok = world.start_client.call_async(StartMission.Request(mission_json=json.dumps(
+        {'steps': [{'type': 'goto', 'x': 1, 'y': 1}]})))
+    spin_until(ok.done)
+    assert ok.result().accepted
+    wait_state('succeeded')
+    assert manager.runner.state == 'succeeded'
+
+
+def test_a_mission_file_that_is_not_utf8_is_rejected(ros, tmp_path):
+    world, add, _, start, _, _ = ros
+    (tmp_path / 'broken.yaml').write_bytes(b'name: broken\nsteps: [{type: goto, x: 1, y: 1, label: \xff\xfe}]\n')
+    manager = add(missions_dir=str(tmp_path))
+    response = start(manager, name='broken')
+    assert not response.accepted
+    assert 'is not UTF-8' in response.message
+    assert start(manager, mission={'steps': [{'type': 'wait', 'seconds': 0.1}]}).accepted

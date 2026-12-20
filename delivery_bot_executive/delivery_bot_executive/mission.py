@@ -24,6 +24,7 @@ STEP_KEYS = {
     'return_to_start': ('type', 'label'),
 }
 NAME_PATTERN = re.compile(r'[A-Za-z0-9_-]+')  # a mission file name: no paths
+MAX_COORDINATE = 1e6  # m, |x| and |y| of a goto step
 
 
 class MissionError(ValueError):
@@ -66,9 +67,13 @@ def _number(data: dict, key: str, where: str, default=None) -> float:
     value = data[key]
     if not _is_number(value):
         raise MissionError(f'{where}: "{key}" must be a number, not {type(value).__name__}')
-    if not math.isfinite(value):
+    try:
+        number = float(value)  # an int too large for a float raises OverflowError
+    except (OverflowError, ValueError, TypeError):
+        number = math.inf
+    if not math.isfinite(number):
         raise MissionError(f'{where}: "{key}" must be finite')
-    return float(value)
+    return number
 
 
 def _string(data: dict, key: str, where: str, default: str) -> str:
@@ -97,6 +102,9 @@ def _parse_step(data, index: int) -> Step:
     _check_keys(data, STEP_KEYS[kind], where)
     if kind == 'goto':
         x, y = _number(data, 'x', where), _number(data, 'y', where)
+        for key, value in (('x', x), ('y', y)):
+            if abs(value) > MAX_COORDINATE:
+                raise MissionError(f'{where}: "{key}" must be within ±{MAX_COORDINATE:.0e} m')
         yaw = _number(data, 'yaw', where, 0.0)
         return Step(kind, _string(data, 'label', where, f'({x:.1f}, {y:.1f})'), pose=Pose2(x, y, yaw))
     if kind == 'wait':
@@ -146,7 +154,9 @@ def parse_mission(data, default_tolerance: float, default_name: str = 'mission')
 def parse_mission_json(text: str, default_tolerance: float) -> Mission:
     try:
         data = json.loads(text)
-    except json.JSONDecodeError as e:
+    except RecursionError as e:
+        raise MissionError('mission_json: nested too deeply') from e
+    except ValueError as e:  # JSONDecodeError, or an integer with too many digits
         raise MissionError(f'mission_json: {e}') from e
     return parse_mission(data, default_tolerance)
 
@@ -154,7 +164,9 @@ def parse_mission_json(text: str, default_tolerance: float) -> Mission:
 def parse_mission_yaml(text: str, default_tolerance: float, default_name: str) -> Mission:
     try:
         data = yaml.safe_load(text)
-    except yaml.YAMLError as e:
+    except RecursionError as e:
+        raise MissionError('YAML: nested too deeply') from e
+    except (yaml.YAMLError, ValueError) as e:
         raise MissionError(f'YAML: {e}') from e
     return parse_mission(data, default_tolerance, default_name)
 
