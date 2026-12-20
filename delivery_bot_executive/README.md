@@ -2,14 +2,15 @@
 
 Grid-step executive (`NavigateToGoal`): halt → perceive → update map → plan → yield check → move one step, until the
 goal is reached. With `continuous` (default) the next step is prepared and joined while one drives, so the robot only
-halts when no step is ready (#68). The mission manager (#22, multi-stop routes) will live here too.
+halts when no step is ready (#68). The mission manager (#22) runs multi-stop missions on top of it, see
+[Mission manager](#mission-manager).
 
 | | |
 | --- | --- |
-| Card | [delivery_bot_core#21](https://github.com/leonst2/delivery_bot_core/issues/21), [delivery_bot_core#66](https://github.com/leonst2/delivery_bot_core/issues/66) (zone checks), [delivery_bot_core#22](https://github.com/leonst2/delivery_bot_core/issues/22) (mission manager, not started) |
+| Card | [delivery_bot_core#21](https://github.com/leonst2/delivery_bot_core/issues/21), [delivery_bot_core#66](https://github.com/leonst2/delivery_bot_core/issues/66) (zone checks), [delivery_bot_core#22](https://github.com/leonst2/delivery_bot_core/issues/22) (mission manager) |
 | Language | Python (rclpy) |
-| Executable | `executive` |
-| Modules | `loop` (the state machine, no ROS), `yield_check` and `zones` (geometry, no ROS), `planar_tf` (latest-transform tree), `executive` (the node) |
+| Executables | `executive`, `mission_manager` |
+| Modules | `loop` (the state machine, no ROS), `yield_check` and `zones` (geometry, no ROS), `planar_tf` (latest-transform tree), `executive` (the node), `mission` (missions and the `MissionRunner`, no ROS), `mission_manager` (the node) |
 
 ## Interface
 
@@ -168,12 +169,119 @@ ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped "{header: {frame_
 - `test_zones.py`: the footprint's cells (strict overlap, rotated), the sampling, the step check (an arc cutting onto
   the street, margins, the start exemption, no data, crosswalk and water, the first cell), and snapping (kept,
   moved to where the footprint fits, ties, rejected, no data, coarse outside the window).
+- `test_mission.py`: the mission parser (every rejection) and the `MissionRunner` without ROS: order and dwell,
+  retry/skip/abort, a pre-empted goal (cancels whatever the policy), cancel, return to start, a clock reset during a
+  dwell, the example missions, payloads that would crash the parsers, determinism.
+- `test_mission_manager_node.py`: the mission manager in-process against a fake `NavigateToGoal` server and TF: the
+  latched idle state, an inline mission with a dwell and return to start, a mission file and mission ids, start while
+  running and cancel (the goal is cancelled), retry then abort, a goal pre-empted by `/goal_pose` (the mission ends
+  cancelled), rejected starts, crashing payloads (rejected, the node keeps serving), a mission file that isn't UTF-8.
 - `test_executive_node.py`: the node in-process against fake `PlanPath`/`ExecuteStep` servers, `/costmap/update`,
   TF, odometry and sensors. Covers a full run, `/goal_pose`, pre-emption and cancel (the step is cancelled before the
   next HALT), a safety latch (`ERROR_BLOCKED`), one `/safety/release` per goal, rejected goals, and the zone layer
   (a goal moved off the street and driven to, one in the water rejected, `zones.enabled: false`).
 
+## Mission manager
+
+`mission_manager` (delivery_bot_core#22) turns single goals into missions: a list of steps run in order through
+`/navigate_to_goal`. The node translates; the state machine is `mission.MissionRunner` (no ROS, all times passed in).
+
+| | Type | |
+| --- | --- | --- |
+| `/mission/start` | service `delivery_bot_interfaces/StartMission` | `name`: loads `<missions_dir>/<name>.yaml`; `mission_json`: an inline mission with the same structure, wins when non-empty. Response `accepted`, `message`, `mission_id` (`<name>-<n>`, n counts the node's accepted starts from 1). Refused while a mission runs (`mission <id> running, cancel first`) and for an invalid mission (the message says what and where). |
+| `/mission/cancel` | service `std_srvs/Trigger` | Cancels the running `NavigateToGoal` goal (the executive halts the robot), ends every open step `cancelled` and the mission `cancelled`. `success: false` (`no mission running`) without a mission. |
+| `/mission/state` | `std_msgs/String` (out, transient-local) | JSON, on every change; an `idle` document at startup. See below. |
+| `/navigate_to_goal` | action `NavigateToGoal` (client) | One goal per goto step, frame `map`, with the mission's `goal_tolerance`. |
+| `/tf`, `/tf_static` | `tf2_msgs/TFMessage` (in) | `map → base_link` when a mission starts, the pose of `return_to_start`. |
+| `/heartbeat` | `Heartbeat` (out) | OK with the state; WARN while a goal waits for the `/navigate_to_goal` server. |
+
+### Missions
+
+YAML files in `missions_dir` (the installed `share/delivery_bot_executive/missions` by default) or a JSON string, same
+structure:
+
+```yaml
+name: augsburg_centre          # default: the file name ("mission" for mission_json)
+frame: map                     # must be map (the default)
+goal_tolerance: 0.25           # m, > 0, optional: default the goal_tolerance parameter
+on_failure: {policy: retry, retries: 2}   # abort (default), skip or retry
+steps:
+  - {type: goto, x: 39.5, y: -124.5, yaw: -1.73, label: Goal_Centre}   # yaw (rad) optional, default 0
+  - {type: wait, seconds: 10.0, label: hand over}                       # > 0, sim time
+  - {type: return_to_start}                                             # the pose when the mission started
+```
+
+Validation is strict: unknown fields, unknown step types, numbers that aren't numbers (booleans included) or aren't
+finite (integers too large for a float included), goto `x`/`y` beyond ±10⁶ m, `seconds <= 0`, `goal_tolerance <= 0`,
+empty `steps`, a non-integer or negative `retries` and any other frame reject the start, and so do documents the
+parser can't take (nested too deeply, integers with too many digits, a mission file that isn't UTF-8). A mission name
+may only hold letters, digits, `_` and `-`. A mission with `return_to_start` is rejected while `map → base_link` is
+unknown. `label` defaults to `(x, y)`, `wait <s> s` and `start`. Any other error while handling `/mission/start` or
+`/mission/cancel` is logged and answered with `internal error: …`, so a bad request can't stop the node (it isn't
+respawned).
+
+**Failure policy.** A goto step fails when its goal isn't reached: rejected, or aborted (`ERROR_NO_PATH`,
+`ERROR_BLOCKED`, …). A pre-empted goal is not a failure, see below. `abort` fails the mission; `skip` marks the step `skipped` and goes
+on, and the mission ends `partial`; `retry` sends the same goal again up to `retries` more times (default 1), then
+aborts. Steps that were not run end `cancelled` (`not run`).
+
+**`/goal_pose` during a mission.** The executive treats a `/goal_pose` (a minimap click) like a new goal: it
+pre-empts the mission's action goal, which ends aborted with `ERROR_CANCELLED` (`pre-empted by a new goal`;
+aborted, not cancelled, because nobody cancelled it through the action). The operator's goal wins: whatever the
+policy, a result with `ERROR_CANCELLED` ends the mission `cancelled` with the message `pre-empted by another goal
+(/goal_pose)`, no retry and no skip, and the robot drives to the clicked goal. The manager's own cancels end the
+mission before their result arrives, so every `ERROR_CANCELLED` it sees comes from someone else (a `/goal_pose`, or
+another `NavigateToGoal` client's goal or cancel).
+
+### State
+
+```json
+{"mission_id": "augsburg_centre-1", "name": "augsburg_centre", "state": "running", "current": 0, "message": "started",
+ "steps": [{"type": "goto", "label": "Goal_Centre", "status": "active", "attempts": 1, "message": "", "steps": 0,
+            "replans": 0, "yields": 0, "start_time": 12.5, "end_time": null,
+            "goal": {"x": 39.5, "y": -124.5, "yaw": -1.7261}}]}
+```
+
+- `state`: `idle` (no mission yet), `running`, `succeeded`, `partial` (finished with skipped steps), `failed`,
+  `cancelled`. `current`: the running step's index, -1 when no mission runs.
+- Step `status`: `pending`, `active`, `succeeded`, `failed`, `skipped`, `cancelled`. `attempts`: goals sent (1 for a
+  wait). `steps`, `replans`, `yields`: from the `NavigateToGoal` results, summed over the attempts. `message`: the
+  last result (`ERROR_NO_PATH: …`, `retry 1 of 2: …`). `start_time`, `end_time`: sim seconds, `null` until set.
+  `goal`: the pose sent (goto, return_to_start), `null` for a wait.
+- A dwell runs on the node clock (sim time). If the clock jumps back during a dwell (sim reset), the dwell starts over.
+
+### Parameters
+
+| Parameter | Default | |
+| --- | --- | --- |
+| `missions_dir` | `share/delivery_bot_executive/missions` | where `/mission/start` finds `<name>.yaml` |
+| `goal_tolerance` | 0.25 m | the executive's default, for missions without `goal_tolerance` |
+| `map_frame`, `base_frame` | `map`, `base_link` | |
+| `tick_rate` | 10 Hz | dwell checks and goals waiting for the server (ROS time) |
+
+### Example missions
+
+For the sim's Augsburg city (delivery_bot_sim CitySim, map `augsburg`), at its named points (`City/Waypoints`,
+delivery_bot_sim#14) converted to the map frame (x = Unity z, y = −Unity x, yaw = −Unity yaw):
+
+| Mission | Start the robot at | Steps | On failure |
+| --- | --- | --- | --- |
+| `augsburg_centre` | Spawn_Centre (−105.5, 54.5) | Goal_Centre, wait 10 s, back | retry 2 |
+| `augsburg_west` | Spawn_West (−212.5, 101.5) | Goal_West, wait 5 s, Spawn_Centre, wait 5 s, back | skip |
+
+```bash
+ros2 service call /mission/start delivery_bot_interfaces/srv/StartMission "{name: augsburg_centre}"
+ros2 topic echo /mission/state   # matches the latched QoS on its own; --qos-durability alone would not
+ros2 service call /mission/cancel std_srvs/srv/Trigger
+```
+
 ## Limitations
+
+- The mission manager has no step timeout or watchdog: if `/navigate_to_goal` dies during a goal, no result arrives
+  and the mission stays `running` until `/mission/cancel`. (The executive isn't respawned, so the stack's health check
+  shows it.)
+- `return_to_start` uses the latest `map → base_link` when the mission starts, without an age check, and reuses its
+  yaw. Start the mission only once the localization is current (after a sim reset, wait for the new pose).
 
 - The step check predicts the driven arc as the planned step plus a margin; it doesn't simulate the step
   controller. A robot that strays further than `zones.step_margin` + 2.5 cm (the controller aborts at 0.3 m

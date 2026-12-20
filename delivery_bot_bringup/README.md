@@ -16,8 +16,10 @@ ros2 launch delivery_bot_bringup stack.launch.py sim:=true|false map:=<path or n
 
 ## Nodes
 
-`delivery_bot_bringup/stack.py` lists every node with its stage, package, executable and respawn policy. Each node
-has its own package. Until its card lands, that package's executable is a stub that only publishes heartbeats. The
+`delivery_bot_bringup/stack.py` lists every node with its stage, package, executable and respawn policy. Each
+component has its own package; the executive stage runs `executive` and `mission_manager`, both from
+`delivery_bot_executive`, and neither is restarted after a crash (a new process doesn't know the running goal or
+mission). Until its card lands, that package's executable is a stub that only publishes heartbeats. The
 card replaces the stub and keeps the row, unless it renames the executable.
 
 Stages start in dependency order: description → odometry → localization → perception → mapping → planning →

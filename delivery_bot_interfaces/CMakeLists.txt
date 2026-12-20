@@ -19,6 +19,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/LoadMap.srv"
   "srv/LoadScenario.srv"
   "srv/ResetSim.srv"
+  "srv/StartMission.srv"
   "action/ExecuteStep.action"
   "action/NavigateToGoal.action"
   "action/PlanPath.action"

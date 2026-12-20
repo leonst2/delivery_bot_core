@@ -1,3 +1,5 @@
+from glob import glob
+
 from setuptools import find_packages, setup
 
 package_name = 'delivery_bot_executive'
@@ -9,17 +11,19 @@ setup(
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/missions', sorted(glob('missions/*.yaml'))),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='Leon Stiffel',
     maintainer_email='leonstiffel@gmail.com',
-    description='Grid-step executive.',
+    description='Grid-step executive and mission manager.',
     license='Proprietary',
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
             'executive = delivery_bot_executive.executive:main',
+            'mission_manager = delivery_bot_executive.mission_manager:main',
         ],
     },
 )
