@@ -1,0 +1,7 @@
+# Starts a mission of the mission manager (delivery_bot_core#22).
+string name          # loads <missions_dir>/<name>.yaml
+string mission_json  # an inline mission (same structure as the YAML file); wins when non-empty
+---
+bool accepted
+string message
+string mission_id    # <name>-<counter>, empty when not accepted

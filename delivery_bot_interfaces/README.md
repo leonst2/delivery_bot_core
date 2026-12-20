@@ -23,6 +23,7 @@ Units are SI. Frames are stated where a message has its own frame rule.
 | `LoadMap` | `map_path` | `success`, `message` |
 | `ResetSim` | `robot_pose` (frame `map`), `seed` | `success`, `message` |
 | `LoadScenario` | `scenario_name`, `seed` | `success`, `message` |
+| `StartMission` | `name` (a mission file of the mission manager), `mission_json` (an inline mission, wins when non-empty) | `accepted`, `message`, `mission_id` |
 
 ## Actions
 
