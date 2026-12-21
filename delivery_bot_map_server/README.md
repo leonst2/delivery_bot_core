@@ -59,6 +59,9 @@ The coarse zones were downsampled by the sim with "allowed wins", so narrow cros
 
 The code table belongs to delivery_bot_sim (`ZoneCode`); more codes may follow (≤ 100). The costmap and the planner
 turn the codes outside their `zones.allowed` (default 3, 4, 6, 10) into obstacles.
+In the Augsburg map, code 7 marks the 3 m tram track beds (delivery_bot_sim trams session). They replace street, ground
+and meadow cells only; sidewalks, crosswalks, islands and bridge sidewalks over the tracks keep their codes, so the
+allowed area is unchanged. The occupancy layer is unchanged as well (the beds and rails lie below the obstacle band).
 
 Parameters: `maps_dir` (default the package's `share/.../maps`), `map_frame` (`map`), `base_frame` (`base_link`),
 `chunk_hysteresis` (1.0 m).
