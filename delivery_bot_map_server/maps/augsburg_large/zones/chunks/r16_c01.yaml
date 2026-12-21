@@ -1,0 +1,14 @@
+# Exported by Tools > City > New Map from GeoJSON (delivery_bot_sim)
+# scenes: Assets/City/Augsburg_large/Augsburg_largeCity.prefab (temporary empty scene)
+# frame: map = Unity world origin, axes ROS FLU
+# obstacle band: [0.08, 0.6] m above Unity Y = 0
+# zone layer (mode: raw, pixel value = zone code, 0 = no data). Code table: DeliveryBot.CityImport.ZoneCode
+# 1 ground, 2 street, 3 sidewalk, 4 marked crosswalk, 5 unmarked crosswalk, 6 traffic island, 7 tram, 8 meadow, 9 water, 10 sidewalk bridge deck, 11 building
+# default allowed: 3, 4, 6, 10
+image: r16_c01.pgm
+resolution: 0.05
+origin: [-700.0, 200.0, 0.0]
+mode: raw
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.1
