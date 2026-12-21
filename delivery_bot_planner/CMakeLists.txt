@@ -99,9 +99,10 @@ if(BUILD_TESTING)
     TIMEOUT 300
   )
   target_link_libraries(test_planner_core planner_core)
-  # The chunked Augsburg map of delivery_bot_map_server (delivery_bot_core#73); its test skips if the file is absent.
+  # The chunked Augsburg maps of delivery_bot_map_server (delivery_bot_core#73); their tests skip if a file is absent.
   target_compile_definitions(test_planner_core PRIVATE
-    AUGSBURG_COARSE_PGM="${CMAKE_CURRENT_SOURCE_DIR}/../delivery_bot_map_server/maps/augsburg/coarse.pgm")
+    AUGSBURG_COARSE_PGM="${CMAKE_CURRENT_SOURCE_DIR}/../delivery_bot_map_server/maps/augsburg/coarse.pgm"
+    AUGSBURG_LARGE_MAP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../delivery_bot_map_server/maps/augsburg_large")
   target_compile_options(test_planner_core PRIVATE ${DELIVERY_BOT_PLANNER_FLAGS})
 
   ament_add_gtest(test_planner_node test/test_planner_node.cpp TIMEOUT 120)

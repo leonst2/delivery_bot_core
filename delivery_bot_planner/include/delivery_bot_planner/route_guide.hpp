@@ -80,8 +80,10 @@ struct Route2D
 /// The cheapest 8-connected route on the checker's grid from `start` to `goal` (centroid positions). Cells closer to
 /// an obstacle than `clearance` minus half a cell diagonal are blocked, as in DistanceHeuristic; a step costs its
 /// length times (1 + cost_weight × mean cell cost / 100), so the route keeps to the middle of inflated corridors.
-/// Cells in a `blocked` disk are closed too (the start's cell stays open). Deterministic: Dial's algorithm with integer
-/// costs and fixed neighbour order, and the descent from the start takes the first cheapest neighbour.
+/// Cells in a `blocked` disk are closed too (the start's cell stays open). Deterministic: A* with Dial's buckets on
+/// integer costs (an octile heuristic) and fixed neighbour order, and the descent from the start takes the first
+/// cheapest neighbour. Only the cells a search needs are touched besides one distance per cell: on a large coarse map
+/// it stays well inside a plan's time limit.
 Route2D route_2d(
   const delivery_bot_collision::CollisionChecker & checker, const Eigen::Vector2d & start, const Eigen::Vector2d & goal,
   double clearance, double cost_weight, const std::vector<BlockedDisk> & blocked = {});

@@ -83,12 +83,15 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   the window that finds no path, the planner uses the coarse map: its static costs (obstacles lethal, inflation as
   the costmap computes it, `coarse.*` parameters) with the fine window laid over them, each coarse cell inside the
   window replaced by its fine cells (lethal if any is, else unknown if any is, else the highest cost). Coarse lethal
-  cells cover every fine one, so a route found there is also free on the window.
+  cells cover every fine one, so a route found there is also free on the window. The coarse map's collision checker
+  is built once per coarse map (with the costs), its distance field capped at a little more than any check reads; a
+  plan recomputes the distances only within that cap around the window (`coarse_route.hpp`). Building it per plan
+  took over a second on the 6000 × 4800 cells of `augsburg_large`, so every plan there timed out.
 - **Route guide (delivery_bot_core#65):** the coarse map only gives a 2D route; Hybrid A* runs only in the window.
   A kinematic search over the whole coarse map got trapped by hard zones far from the robot (2 m sidewalks, jogs at
   side-street mouths) that the 2D heuristic doesn't see: 24 s for a 334 m Augsburg route, timeouts for longer ones.
-  The route (`route_guide.hpp`) is an 8-connected Dial Dijkstra from the goal on the coarse overlay for the footprint
-  centroid (cells blocked as in the heuristic), each step's length weighted with 1 + `cost_weight` × cell cost / 100 so
+  The route (`route_guide.hpp`) is an 8-connected A* (Dial's buckets, octile heuristic) from the goal on the coarse
+  overlay for the footprint centroid (cells blocked as in the heuristic), each step's length weighted with 1 + `cost_weight` × cell cost / 100 so
   it keeps to the middle of inflated sidewalks, descended from the start with a fixed neighbour order. No route:
   `ERROR_NO_PATH`. The subgoal is the farthest route point, before the route first leaves the window, that lies
   `route_guide.window_margin` inside the window edge (at most a quarter of the window's smaller side) and at least

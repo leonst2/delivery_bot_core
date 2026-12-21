@@ -238,7 +238,7 @@ void PlannerNode::on_coarse_map(const nav_msgs::msg::OccupancyGrid & map)
   if (info.width == 0 || info.height == 0) {
     coarse_map_.reset();
     const std::lock_guard<std::mutex> lock(state_mutex_);
-    coarse_costs_.reset();  // a single map was loaded: no coarse map any more
+    coarse_.reset();        // a single map was loaded: no coarse map any more
     route_blocks_.clear();  // the disks belong to the coarse map they were found on
     RCLCPP_INFO(get_logger(), "no coarse map: routes are searched on %s only", map_subscription_->get_topic_name());
     return;
@@ -305,16 +305,22 @@ void PlannerNode::update_coarse_costs(const dbc::Grid & map)
     return;
   }
   const auto t0 = std::chrono::steady_clock::now();
-  auto costs = std::make_shared<const dbc::Grid>(coarse_costs(map, coarse_params_, zones));
+  dbc::Grid costs = coarse_costs(map, coarse_params_, zones);
   const std::chrono::duration<double, std::milli> ms = std::chrono::steady_clock::now() - t0;
+  // Its distance field once here: on a large map it takes too long for a plan (see coarse_route.hpp).
+  const dbc::Footprint footprint = footprint_params_.make();
+  const double cap = coarse_distance_cap(footprint, checker_params_, map.resolution());
+  auto checker =
+    std::make_shared<const dbc::CollisionChecker>(coarse_checker(std::move(costs), footprint, checker_params_, cap));
+  const std::chrono::duration<double, std::milli> total = std::chrono::steady_clock::now() - t0;
   {
     const std::lock_guard<std::mutex> lock(state_mutex_);
-    coarse_costs_ = std::move(costs);
+    coarse_ = std::move(checker);
     route_blocks_.clear();  // the disks belong to the coarse map they were found on
   }
   RCLCPP_INFO(
-    get_logger(), "coarse map %d x %d at %.3f m%s, costs in %.0f ms", map.width(), map.height(), map.resolution(),
-    zones != nullptr ? " with zones" : "", ms.count());
+    get_logger(), "coarse map %d x %d at %.3f m%s, costs in %.0f ms, checker in %.0f ms", map.width(), map.height(),
+    map.resolution(), zones != nullptr ? " with zones" : "", ms.count(), (total - ms).count());
 }
 
 std::vector<BlockedDisk> PlannerNode::blocked_disks()
@@ -486,7 +492,7 @@ PlannerNode::Snapshot PlannerNode::snapshot(const PlanPath::Goal & goal)
   const std::lock_guard<std::mutex> lock(state_mutex_);
   Snapshot snap;
   snap.planner = planner_;
-  snap.coarse = coarse_costs_;
+  snap.coarse = coarse_;
   snap.zones = zones_;
   snap.previous_path = last_path_;
   snap.previous_route = last_route_;
@@ -600,13 +606,14 @@ PlanResult PlannerNode::search(
       return std::move(*in_window);
     }
   }
-  if (!nests(*snap.coarse, fine)) {
+  if (!nests(snap.coarse->grid(), fine)) {
     RCLCPP_WARN(
       get_logger(), "PlanPath: the costmap window doesn't nest in the coarse map; searching the coarse map alone");
   }
   const auto t0 = std::chrono::steady_clock::now();
-  auto checker = std::make_shared<const dbc::CollisionChecker>(
-    overlay(*snap.coarse, fine), footprint_params_.make(), checker_params_);
+  auto checker = std::make_shared<const dbc::CollisionChecker>(overlay_checker(
+    *snap.coarse, fine,
+    coarse_distance_cap(snap.coarse->footprint(), snap.coarse->params(), snap.coarse->grid().resolution())));
   if (!route_params_.enabled) {
     auto coarse = std::make_shared<HybridAStar>(checker, planner_params_);
     used = coarse;

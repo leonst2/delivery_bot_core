@@ -11,6 +11,7 @@
 #include <Eigen/Core>
 
 #include "delivery_bot_collision/collision_checker.hpp"
+#include "delivery_bot_collision/distance_field.hpp"
 #include "delivery_bot_collision/footprint.hpp"
 #include "delivery_bot_collision/grid.hpp"
 #include "delivery_bot_geometry/angle.hpp"
@@ -344,4 +345,43 @@ TEST(CollisionChecker, RejectsBadParams)
   const dbc::Footprint fp = dbc::FootprintParams{}.make();
   EXPECT_THROW(dbc::CollisionChecker(grid, fp, {{}, 0, 0.05}), std::invalid_argument);
   EXPECT_THROW(dbc::CollisionChecker(grid, fp, {{}, 3, 0.0}), std::invalid_argument);
+}
+
+// A field passed in (as the planner's capped coarse field) may be a lower bound: the checks stay exact.
+TEST(CollisionChecker, AGivenLowerBoundFieldKeepsTheChecksExact)
+{
+  dbc::test::Random rng(404);
+  int differ_fast = 0;
+  for (int g = 0; g < 8; ++g) {
+    const dbc::Grid grid = rng.grid(rng.integer(20, 45), rng.integer(20, 45), 0.1, rng.uniform(0.0, 0.03), 0.01);
+    const dbc::OccupancyRule rule{65, g % 2 == 0 ? dbc::UnknownPolicy::kLethal : dbc::UnknownPolicy::kFree};
+    const dbc::Footprint fp = dbc::FootprintParams{}.make();
+    const dbc::CollisionChecker exact(grid, fp, {rule, 3, 0.05});
+    std::vector<double> lower = exact.distance_field().data();
+    for (double & d : lower) {
+      d = std::min(d, 0.4);  // below the cover circles: the fast path never applies
+    }
+    const dbc::DistanceField & f = exact.distance_field();
+    const dbc::CollisionChecker capped(
+      grid, dbc::DistanceField(f.width(), f.height(), f.resolution(), f.origin_x(), f.origin_y(), lower), fp,
+      {rule, 3, 0.05});
+    for (int i = 0; i < 200; ++i) {
+      const dbg::Pose2 pose = rng.pose_in(grid, 0.6);
+      ASSERT_EQ(capped.in_collision(pose), exact.in_collision(pose));
+      EXPECT_LE(capped.clearance_lower_bound(pose), exact.clearance_lower_bound(pose));
+      differ_fast += capped.clearance_lower_bound(pose) < exact.clearance_lower_bound(pose) ? 1 : 0;
+    }
+  }
+  EXPECT_GT(differ_fast, 100);  // the cap mattered
+}
+
+TEST(CollisionChecker, RejectsAFieldOfAnotherGeometry)
+{
+  const dbc::Grid grid(4, 4, 0.1, 0.0, 0.0, std::int8_t{0});
+  const dbc::Footprint fp = dbc::FootprintParams{}.make();
+  const std::vector<double> zeros(16, 0.0);
+  EXPECT_THROW(dbc::CollisionChecker(grid, dbc::DistanceField(4, 4, 0.1, 0.1, 0.0, zeros), fp), std::invalid_argument);
+  EXPECT_THROW(dbc::CollisionChecker(grid, dbc::DistanceField(4, 4, 0.2, 0.0, 0.0, zeros), fp), std::invalid_argument);
+  EXPECT_THROW(dbc::CollisionChecker(grid, dbc::DistanceField(2, 8, 0.1, 0.0, 0.0, zeros), fp), std::invalid_argument);
+  EXPECT_NO_THROW(dbc::CollisionChecker(grid, dbc::DistanceField(4, 4, 0.1, 0.0, 0.0, zeros), fp));
 }

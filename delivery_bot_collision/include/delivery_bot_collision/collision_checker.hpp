@@ -64,6 +64,10 @@ public:
   /// Throws std::invalid_argument for more than kMaxFootprintVertices vertices, cover_circles < 1 or
   /// sweep_step <= 0.
   CollisionChecker(Grid grid, Footprint footprint, CheckerParams params = {});
+  /// As above, with a distance field computed elsewhere (to avoid recomputing it on a large grid). It must have the
+  /// grid's geometry (else std::invalid_argument) and be the grid's field for `params.rule` or, cell by cell, at most
+  /// that: every check stays exact with a lower bound, only the fast path is taken less often.
+  CollisionChecker(Grid grid, DistanceField field, Footprint footprint, CheckerParams params = {});
 
   [[nodiscard]] const Grid & grid() const { return grid_; }
   [[nodiscard]] const Footprint & footprint() const { return body_.polygon; }

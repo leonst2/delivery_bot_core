@@ -4,10 +4,17 @@
 // area at 0.25 m (/map/coarse). A route to a goal outside the window is searched on the coarse map's costs with the
 // fine costmap window laid over them, max-downsampled, so obstacles the robot sees nearby still count. The search
 // lattice is 0.25 m either way.
+//
+// The checker of a large coarse map (6000 x 4800 cells for augsburg_large) takes over a second to build, mostly for its
+// distance field, which a plan can't afford. So the node builds the coarse checker once per coarse map, with its
+// distances capped at a little more than any check reads (coarse_distance_cap), and a plan recomputes them only around
+// the window (overlay_checker): with the cap, the window can't change a distance farther away than that.
 
 #ifndef DELIVERY_BOT_PLANNER_COARSE_ROUTE_HPP_
 #define DELIVERY_BOT_PLANNER_COARSE_ROUTE_HPP_
 
+#include "delivery_bot_collision/collision_checker.hpp"
+#include "delivery_bot_collision/footprint.hpp"
 #include "delivery_bot_collision/grid.hpp"
 #include "delivery_bot_costmap/costmap2d.hpp"
 
@@ -31,6 +38,24 @@ delivery_bot_collision::Grid overlay(
 
 /// True if `fine` nests in `coarse` as overlay() needs it.
 bool nests(const delivery_bot_collision::Grid & coarse, const delivery_bot_collision::Grid & fine);
+
+/// The distance cap of coarse_checker (m): more than every distance the checks of `footprint` compare with (the
+/// inscribed radius of the 2D route and the heuristic, the cover circles of the padded sweep footprints plus their
+/// slack), so capping changes no check, and the fast path stays usable.
+double coarse_distance_cap(
+  const delivery_bot_collision::Footprint & footprint, const delivery_bot_collision::CheckerParams & params,
+  double resolution);
+
+/// A checker on `costs` whose distance field is min(exact distance, cap) in every cell.
+delivery_bot_collision::CollisionChecker coarse_checker(
+  delivery_bot_collision::Grid costs, delivery_bot_collision::Footprint footprint,
+  const delivery_bot_collision::CheckerParams & params, double cap);
+
+/// The checker of overlay(coarse.grid(), fine), same footprint and parameters as `coarse`, which must come from
+/// coarse_checker with the same `cap`. Its distance field is again min(exact distance, cap) in every cell, but only
+/// the cells within cap of the overlaid cells are recomputed (on a crop of the grid); the rest is copied.
+delivery_bot_collision::CollisionChecker overlay_checker(
+  const delivery_bot_collision::CollisionChecker & coarse, const delivery_bot_collision::Grid & fine, double cap);
 
 }  // namespace delivery_bot_planner
 
