@@ -10,7 +10,8 @@ from delivery_bot_map_server.chunked_map import chunk_name, ChunkedMap, ChunkTra
 from delivery_bot_map_server.map_data import downsample, MapData, save_map
 
 MAPS = Path(__file__).resolve().parent.parent / 'maps'
-# The sim's Augsburg maps: folder, chunk grid (rows, cols) and spawn points of the scene (map frame) that lie on sidewalk.
+# The sim's Augsburg maps: folder, chunk grid (rows, cols) and spawn points of the scene (map frame) that lie on
+# sidewalk.
 # augsburg_koe is a newer snapshot of the augsburg section; augsburg_large is the 1.5 x 1.1 km area with its own origin.
 SECTION_SPAWNS = ((-105.5, 54.5), (-212.5, 101.5), (194.5, -41.5))  # CitySim Spawn_Centre, Spawn_West, Spawn_East
 AUGSBURG_MAPS = [

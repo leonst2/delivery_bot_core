@@ -3,10 +3,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -14,29 +17,36 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "delivery_bot_collision/collision_checker.hpp"
+#include "delivery_bot_collision/distance_field.hpp"
 #include "delivery_bot_collision/footprint.hpp"
 #include "delivery_bot_collision/grid.hpp"
 #include "delivery_bot_planner/coarse_route.hpp"
 #include "delivery_bot_planner/hybrid_astar.hpp"
+#include "delivery_bot_planner/route_guide.hpp"
 
 namespace dbc = delivery_bot_collision;
 namespace dbg = delivery_bot_geometry;
+using delivery_bot_planner::coarse_checker;
 using delivery_bot_planner::coarse_costs;
+using delivery_bot_planner::coarse_distance_cap;
 using delivery_bot_planner::HybridAStar;
 using delivery_bot_planner::nests;
 using delivery_bot_planner::overlay;
+using delivery_bot_planner::overlay_checker;
 using delivery_bot_planner::PlanError;
 
 namespace
 {
 
-// The Augsburg coarse map: 2800 x 1200 cells at 0.25 m, origin (-350, -150), image row 0 = highest y.
-std::optional<dbc::Grid> augsburg_coarse()
+// A coarse map PGM at 0.25 m, image row 0 = highest y: occupancy (0 occupied, 254 free, else unknown), or with
+// `raw` the pixel values themselves (a zone layer). nullopt if the file is missing or not a binary 8-bit PGM.
+std::optional<dbc::Grid> load_coarse(const std::string & path, double origin_x, double origin_y, bool raw = false)
 {
-  std::ifstream file(AUGSBURG_COARSE_PGM, std::ios::binary);
+  std::ifstream file(path, std::ios::binary);
   if (!file) {
     return std::nullopt;
   }
@@ -46,16 +56,18 @@ std::optional<dbc::Grid> augsburg_coarse()
   int maximum = 0;
   file >> magic >> width >> height >> maximum;
   file.get();
-  std::vector<char> raw((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-  if (magic != "P5" || maximum != 255 || raw.size() != static_cast<std::size_t>(width) * height) {
+  std::vector<char> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  if (magic != "P5" || maximum != 255 || data.size() != static_cast<std::size_t>(width) * height) {
     return std::nullopt;
   }
-  dbc::Grid grid(width, height, 0.25, -350.0, -150.0, std::int8_t{-1});
+  dbc::Grid grid(width, height, 0.25, origin_x, origin_y, std::int8_t{-1});
   for (int row = 0; row < height; ++row) {
     for (int x = 0; x < width; ++x) {
-      const auto pixel = static_cast<unsigned char>(raw[static_cast<std::size_t>(row) * width + x]);
+      const auto pixel = static_cast<unsigned char>(data[static_cast<std::size_t>(row) * width + x]);
       std::int8_t value = -1;
-      if (pixel == 0) {
+      if (raw) {
+        value = static_cast<std::int8_t>(pixel);
+      } else if (pixel == 0) {
         value = 100;
       } else if (pixel == 254) {
         value = 0;
@@ -65,6 +77,9 @@ std::optional<dbc::Grid> augsburg_coarse()
   }
   return grid;
 }
+
+// The Augsburg coarse map: 2800 x 1200 cells at 0.25 m, origin (-350, -150).
+std::optional<dbc::Grid> augsburg_coarse() { return load_coarse(AUGSBURG_COARSE_PGM, -350.0, -150.0); }
 
 dbc::CheckerParams lethal_only()
 {
@@ -131,6 +146,110 @@ TEST(CoarseRoute, CoarseCostsInflateLikeTheCostmap)
   EXPECT_GT(costs.at(1, 0), costs.at(2, 0));
   EXPECT_EQ(costs.at(10, 0), 0);  // beyond the 1 m inflation radius
   EXPECT_EQ(costs.at(19, 0), -1);
+}
+
+// Cells whose checker distance differs from min(exact distance of `grid`, cap).
+int capped_mismatches(const dbc::CollisionChecker & checker, const dbc::Grid & grid, double cap)
+{
+  const dbc::DistanceField exact = dbc::compute_distance_field(grid, checker.params().rule);
+  int mismatches = 0;
+  for (std::size_t i = 0; i < exact.data().size(); ++i) {
+    mismatches += checker.distance_field().data()[i] == std::min(exact.data()[i], cap) ? 0 : 1;
+  }
+  return mismatches;
+}
+
+// The checker of a large coarse map is built once with capped distances; laying a window over it recomputes them only
+// around the window, and must give exactly the capped distances of the whole overlaid grid (see coarse_route.hpp).
+TEST(CoarseRoute, OverlayCheckerHasTheCappedDistancesOfTheOverlay)  // NOLINT(readability-function-cognitive-complexity)
+{
+  // 30 x 22.5 m at 0.25 m: scattered obstacles and unknown cells, soft costs elsewhere (a fixed pattern).
+  dbc::Grid costs(120, 90, 0.25, -5.0, -2.5, std::int8_t{0});
+  for (int y = 0; y < costs.height(); ++y) {
+    for (int x = 0; x < costs.width(); ++x) {
+      auto value = static_cast<std::int8_t>((x + 2 * y) % 60);
+      if ((7 * x + 13 * y) % 41 == 0) {
+        value = 100;
+      } else if ((5 * x + 3 * y) % 53 == 0) {
+        value = -1;
+      }
+      costs.set(x, y, value);
+    }
+  }
+  const dbc::Footprint footprint = dbc::FootprintParams{}.make();
+  for (const dbc::UnknownPolicy unknown : {dbc::UnknownPolicy::kLethal, dbc::UnknownPolicy::kFree}) {
+    dbc::CheckerParams params;
+    params.rule = {100, unknown};
+    const double cap = coarse_distance_cap(footprint, params, costs.resolution());
+    EXPECT_GT(cap, footprint.circumscribed_radius());
+    const dbc::CollisionChecker coarse = coarse_checker(costs, footprint, params, cap);
+    EXPECT_EQ(capped_mismatches(coarse, costs, cap), 0);
+    // Windows of 5 x 4 m at 0.05 m: inside, on the lower-left border, partly and wholly outside the map.
+    for (const auto & [ox, oy] :
+         std::vector<std::pair<double, double>>{{5.0, 5.0}, {-5.0, -2.5}, {-6.0, -4.0}, {22.0, 17.0}, {40.0, 40.0}}) {
+      dbc::Grid fine(100, 80, 0.05, ox, oy, std::int8_t{0});
+      for (int x = 0; x < 90; ++x) {
+        fine.set(x, 40, 100);  // a wall the coarse map doesn't have ...
+      }
+      for (int y = 0; y < 30; ++y) {
+        fine.set(60, y, -1);  // ... and unknown cells
+      }
+      const dbc::Grid expected = overlay(costs, fine);
+      const dbc::CollisionChecker out = overlay_checker(coarse, fine, cap);
+      EXPECT_EQ(out.grid().data(), expected.data()) << "window at " << ox << ", " << oy;
+      EXPECT_EQ(capped_mismatches(out, expected, cap), 0) << "window at " << ox << ", " << oy;
+    }
+  }
+}
+
+// The run that timed out on augsburg_large (6000 x 4800 coarse cells): a 1.1 km goal from the north to the east. Every
+// plan used to build the overlaid coarse checker anew, over a second for the distance field alone, so no plan fit the
+// executive's 1 s limit. With the checker built once, the overlay and the guided plan have to fit it (not asserted in
+// CI, where shared runners are too slow to time; see test_benchmark.cpp).
+TEST(CoarseRoute, GuidedPlanOnAugsburgLargeFitsTheTimeLimit)
+{
+  const std::string dir = AUGSBURG_LARGE_MAP_DIR;
+  const auto map = load_coarse(dir + "/coarse.pgm", -750.0, -600.0);
+  const auto zones = load_coarse(dir + "/zones/coarse.pgm", -750.0, -600.0, true);
+  if (!map || !zones) {
+    GTEST_SKIP() << "augsburg_large coarse map not found in " << dir;
+  }
+  delivery_bot_costmap::CostmapParams costmap;  // common.yaml
+  costmap.zone_clearance.cost = 90;
+  costmap.zone_clearance.full_distance = 0.5;
+  costmap.zone_clearance.radius = 0.7;
+  dbc::CheckerParams params;
+  params.rule.occupied_threshold = 100;
+  const dbc::Footprint footprint = dbc::FootprintParams{}.make();
+  const auto t0 = std::chrono::steady_clock::now();
+  const double cap = coarse_distance_cap(footprint, params, map->resolution());
+  const dbc::CollisionChecker coarse = coarse_checker(coarse_costs(*map, costmap, &*zones), footprint, params, cap);
+  std::printf(
+    "coarse costs and checker (once per map): %.0f ms\n",
+    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+
+  // A free 150 m window around the start, nested in the coarse cells.
+  const auto window = std::make_shared<const dbc::CollisionChecker>(
+    dbc::Grid(3000, 3000, 0.05, -83.0, 377.0, std::int8_t{0}), footprint, params);
+  delivery_bot_planner::HybridAStar fine(window);
+  const dbg::Pose2 start{-8.2, 452.3, -1.57};
+  const dbg::Pose2 goal{668.7, -474.4, 0.0};
+  const auto s0 = std::chrono::steady_clock::now();
+  delivery_bot_planner::PlanLimits limits;
+  const char * ci = std::getenv("CI");  // NOLINT(concurrency-mt-unsafe): read once, no thread changes the environment
+  if (ci == nullptr) {
+    limits.deadline = s0 + std::chrono::seconds(1);
+  }
+  const dbc::CollisionChecker route_map = overlay_checker(coarse, window->grid(), cap);
+  const double overlay_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+  const delivery_bot_planner::GuidedPlan plan =
+    delivery_bot_planner::plan_guided(fine, route_map, start, goal, delivery_bot_planner::RouteGuideParams{}, limits);
+  const double total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+  std::printf(
+    "overlay checker %.0f ms, with the guided plan %.0f ms: error %d, %zu fine search(es)\n", overlay_ms, total_ms,
+    static_cast<int>(plan.kinematic.error), plan.attempts);
+  EXPECT_EQ(plan.kinematic.error, PlanError::kNone);
+  EXPECT_FALSE(plan.route.empty());
 }
 
 // Long routes across the Augsburg section from the map origin, on the coarse costs with a free fine window around

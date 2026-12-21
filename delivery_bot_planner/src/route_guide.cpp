@@ -51,37 +51,35 @@ std::uint32_t step_cost(double base, int a, int b, double weight)
 
 constexpr std::size_t kNone = std::numeric_limits<std::size_t>::max();
 
-// The cost field of route_2d: Dial's algorithm from the goal on integer step costs, in a fixed neighbour order.
+// The cost field of route_2d: A* from the goal towards the start with Dial's buckets on integer step costs, in a fixed
+// neighbour order. The heuristic is the octile distance to the start in the same units (100 straight, 141 diagonal),
+// which no step undercuts (a step costs at least its base) and which changes by at most a step's base between
+// neighbours: consistent, so a settled cell's distance is final, as in Dijkstra, but far fewer cells are settled.
 class RouteField
 {
 public:
   RouteField(const dbc::Grid & grid, const dbc::DistanceField & field, double clearance, double weight)
-  : width_(grid.width()),
+  : grid_(grid),
+    field_(field),
+    width_(grid.width()),
     height_(grid.height()),
-    weight_(std::max(weight, 0.0))
-  {
-    const std::size_t cells = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
+    weight_(std::max(weight, 0.0)),
     // As DistanceHeuristic: a cell is open if the centroid can be somewhere in it.
-    const double min_free = clearance - grid.resolution() * std::sqrt(2.0) / 2.0;
-    open_.assign(cells, 0);
-    cost_.assign(cells, 0);
-    for (std::size_t i = 0; i < cells; ++i) {
-      open_[i] = field.data()[i] >= min_free ? 1 : 0;
-      cost_[i] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(grid.data()[i]), 0, 100));
-    }
-    dist_.assign(cells, kUnreached);
+    min_free_(clearance - grid.resolution() * std::sqrt(2.0) / 2.0)
+  {
+    dist_.assign(static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_), kUnreached);
   }
 
   /// Closes every cell whose centre lies in the disk.
-  void block(const dbc::Grid & grid, const BlockedDisk & disk)
+  void block(const BlockedDisk & disk)
   {
     const double r = std::max(disk.radius, 0.0);
-    const dbc::CellIndex lo = grid.world_to_cell(disk.centre.x() - r, disk.centre.y() - r);
-    const dbc::CellIndex hi = grid.world_to_cell(disk.centre.x() + r, disk.centre.y() + r);
+    const dbc::CellIndex lo = grid_.world_to_cell(disk.centre.x() - r, disk.centre.y() - r);
+    const dbc::CellIndex hi = grid_.world_to_cell(disk.centre.x() + r, disk.centre.y() + r);
     for (int y = std::max(lo.y, 0); y <= std::min(hi.y, height_ - 1); ++y) {
       for (int x = std::max(lo.x, 0); x <= std::min(hi.x, width_ - 1); ++x) {
-        if ((grid.cell_center(x, y) - disk.centre).squaredNorm() <= r * r) {
-          open_[grid.index(x, y)] = 0;
+        if ((grid_.cell_center(x, y) - disk.centre).squaredNorm() <= r * r) {
+          dist_[grid_.index(x, y)] = kBlocked;
         }
       }
     }
@@ -91,19 +89,25 @@ public:
   /// rounding never loses it). False if the start can't be reached.
   bool run(std::size_t goal, std::size_t start)
   {
-    open_[start] = 1;
-    const std::size_t count = step(kDiagonal, 100, 100) + 1;
+    start_ = start;
+    if (dist_[start] == kBlocked) {
+      dist_[start] = kUnreached;
+    }
+    // A step raises the key (distance + heuristic) by its cost plus at most its base: at most two diagonal steps.
+    const std::size_t count = 2 * static_cast<std::size_t>(step(kDiagonal, 100, 100)) + 1;
     std::vector<std::vector<std::size_t>> buckets(count);
     dist_[goal] = 0;
-    buckets[0].push_back(goal);
+    const std::uint64_t first = heuristic(goal);
+    buckets[first % count].push_back(goal);
     std::size_t pending = 1;
-    for (std::uint32_t d = 0; pending > 0; ++d) {
-      std::vector<std::size_t> & bucket = buckets[d % count];
+    for (std::uint64_t key = first; pending > 0; ++key) {
+      std::vector<std::size_t> & bucket = buckets[key % count];
       while (!bucket.empty()) {
         const std::size_t index = bucket.back();
         bucket.pop_back();
         --pending;
-        if (dist_[index] != d) {
+        const std::uint32_t d = dist_[index];
+        if (std::uint64_t{d} + heuristic(index) != key) {
           continue;  // reached more cheaply after it was queued here
         }
         if (index == start) {
@@ -111,13 +115,13 @@ public:
         }
         for (const Neighbour & nb : kNeighbours) {
           const std::size_t n = neighbour(index, nb);
-          if (n == kNone || open_[n] == 0) {
+          if (n == kNone || !open(n)) {
             continue;
           }
-          const std::uint32_t nd = d + step(nb.base, cost_[index], cost_[n]);
+          const std::uint32_t nd = d + step(nb.base, cost(index), cost(n));
           if (nd < dist_[n]) {
             dist_[n] = nd;
-            buckets[nd % count].push_back(n);
+            buckets[(std::uint64_t{nd} + heuristic(n)) % count].push_back(n);
             ++pending;
           }
         }
@@ -133,10 +137,10 @@ public:
     std::uint64_t best = std::numeric_limits<std::uint64_t>::max();
     for (const Neighbour & nb : kNeighbours) {
       const std::size_t n = neighbour(index, nb);
-      if (n == kNone || dist_[n] >= dist_[index]) {  // unreached cells have the largest distance
+      if (n == kNone || dist_[n] >= dist_[index]) {  // unreached and blocked cells have the largest distances
         continue;
       }
-      const std::uint64_t via = std::uint64_t{dist_[n]} + step(nb.base, cost_[index], cost_[n]);
+      const std::uint64_t via = std::uint64_t{dist_[n]} + step(nb.base, cost(index), cost(n));
       if (via < best) {
         best = via;
         next = n;
@@ -146,6 +150,26 @@ public:
   }
 
 private:
+  static constexpr std::uint32_t kBlocked = kUnreached - 1;
+
+  [[nodiscard]] bool open(std::size_t index) const
+  {
+    const std::uint32_t d = dist_[index];
+    return d != kBlocked && (index == start_ || d != kUnreached || field_.data()[index] >= min_free_);
+  }
+
+  [[nodiscard]] int cost(std::size_t index) const { return std::clamp(static_cast<int>(grid_.data()[index]), 0, 100); }
+
+  // The octile distance to the start's cell, in step cost units.
+  [[nodiscard]] std::uint64_t heuristic(std::size_t index) const
+  {
+    const auto w = static_cast<std::size_t>(width_);
+    const auto dx = static_cast<std::uint64_t>(std::abs(static_cast<long>(index % w) - static_cast<long>(start_ % w)));
+    const auto dy = static_cast<std::uint64_t>(std::abs(static_cast<long>(index / w) - static_cast<long>(start_ / w)));
+    return static_cast<std::uint64_t>(kStraight) * std::max(dx, dy) +
+           static_cast<std::uint64_t>(kDiagonal - kStraight) * std::min(dx, dy);
+  }
+
   [[nodiscard]] std::size_t neighbour(std::size_t index, const Neighbour & nb) const
   {
     const auto w = static_cast<std::size_t>(width_);
@@ -159,12 +183,14 @@ private:
 
   [[nodiscard]] std::uint32_t step(double base, int a, int b) const { return step_cost(base, a, b, weight_); }
 
+  const dbc::Grid & grid_;
+  const dbc::DistanceField & field_;
   int width_;
   int height_;
   double weight_;
-  std::vector<std::uint8_t> open_;
-  std::vector<std::uint8_t> cost_;
-  std::vector<std::uint32_t> dist_;
+  double min_free_;
+  std::size_t start_{0};
+  std::vector<std::uint32_t> dist_;  // kUnreached, kBlocked or the distance to the goal found so far
 };
 
 }  // namespace
@@ -217,7 +243,7 @@ Route2D route_2d(
   const std::size_t goal_index = grid.index(g.x, g.y);
   RouteField field(grid, checker.distance_field(), clearance, cost_weight);
   for (const BlockedDisk & disk : blocked) {
-    field.block(grid, disk);
+    field.block(disk);
   }
   if (!field.run(goal_index, start_index)) {
     return route;

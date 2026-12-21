@@ -129,11 +129,23 @@ bool visit_overlaps(const WorldPolygon & w, const Grid & grid, const OccupancyRu
 }  // namespace
 
 CollisionChecker::CollisionChecker(Grid grid, Footprint footprint, CheckerParams params)
+: CollisionChecker(std::move(grid), DistanceField{}, std::move(footprint), params)
+{
+}
+
+CollisionChecker::CollisionChecker(Grid grid, DistanceField field, Footprint footprint, CheckerParams params)
 : grid_(std::move(grid)),
   params_(params),
-  field_(compute_distance_field(grid_, params_.rule)),
+  field_(std::move(field)),
   body_{std::move(footprint), {}}
 {
+  if (field_.data().empty()) {
+    field_ = compute_distance_field(grid_, params_.rule);  // the constructor without a field
+  } else if (
+    field_.width() != grid_.width() || field_.height() != grid_.height() || field_.resolution() != grid_.resolution() ||
+    field_.origin_x() != grid_.origin_x() || field_.origin_y() != grid_.origin_y()) {
+    throw std::invalid_argument("CollisionChecker: the distance field must have the grid's geometry");
+  }
   if (body_.polygon.vertices().size() > kMaxFootprintVertices) {
     throw std::invalid_argument("CollisionChecker: footprints are limited to kMaxFootprintVertices vertices");
   }

@@ -56,7 +56,7 @@ private:
   /// /map/zones (delivery_bot_core#65): the zone window, the costmap's geometry; tells zone cells from obstacles at
   /// the start.
   void on_zones(const nav_msgs::msg::OccupancyGrid & zones);
-  /// Recomputes coarse_costs_ from `map` (the newest coarse map) and coarse_zones_, if their geometries match.
+  /// Recomputes coarse_ from `map` (the newest coarse map) and coarse_zones_, if their geometries match.
   void update_coarse_costs(const delivery_bot_collision::Grid & map);
   void on_tf(const tf2_msgs::msg::TFMessage & message);
   void publish_heartbeat();
@@ -64,8 +64,8 @@ private:
   struct Snapshot
   {
     std::shared_ptr<HybridAStar> planner;
-    std::shared_ptr<const delivery_bot_collision::Grid> coarse;  // coarse map costs, or null
-    std::shared_ptr<const delivery_bot_collision::Grid> zones;   // the zone window, or null
+    std::shared_ptr<const delivery_bot_collision::CollisionChecker> coarse;  // on the coarse costs, or null
+    std::shared_ptr<const delivery_bot_collision::Grid> zones;               // the zone window, or null
     std::optional<delivery_bot_geometry::Pose2> start;
     std::optional<delivery_bot_geometry::Path> previous_path;
     std::vector<delivery_bot_geometry::Pose2> previous_route;  // the route guide after previous_path, if any
@@ -139,10 +139,11 @@ private:
   std::optional<delivery_bot_collision::Grid> coarse_map_;    // the newest /map/coarse
   std::optional<delivery_bot_collision::Grid> coarse_zones_;  // the newest /map/zones/coarse, none: no zones
 
-  std::mutex state_mutex_;                                            // guards everything below
-  std::shared_ptr<HybridAStar> planner_;                              // rebuilt for every new map
-  std::shared_ptr<const delivery_bot_collision::Grid> coarse_costs_;  // /map/coarse costs, null without one
-  std::shared_ptr<const delivery_bot_collision::Grid> zones_;         // the newest /map/zones, null without one
+  std::mutex state_mutex_;                // guards everything below
+  std::shared_ptr<HybridAStar> planner_;  // rebuilt for every new map
+  // The checker on the /map/coarse costs, its distances capped (coarse_checker); null without a coarse map.
+  std::shared_ptr<const delivery_bot_collision::CollisionChecker> coarse_;
+  std::shared_ptr<const delivery_bot_collision::Grid> zones_;  // the newest /map/zones, null without one
 
   std::string map_status_{"no map received yet"};
   bool map_problem_{false};
