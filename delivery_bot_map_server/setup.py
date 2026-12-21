@@ -19,6 +19,11 @@ setup(
         ('share/' + package_name + '/maps/augsburg/chunks', sorted(glob('maps/augsburg/chunks/*.*'))),
         ('share/' + package_name + '/maps/augsburg/zones', sorted(glob('maps/augsburg/zones/*.*'))),
         ('share/' + package_name + '/maps/augsburg/zones/chunks', sorted(glob('maps/augsburg/zones/chunks/*.*'))),
+        # The same section from a newer snapshot (delivery_bot_sim: Tools > City > New Map from GeoJSON).
+        ('share/' + package_name + '/maps/augsburg_koe', sorted(glob('maps/augsburg_koe/*.*'))),
+        ('share/' + package_name + '/maps/augsburg_koe/chunks', sorted(glob('maps/augsburg_koe/chunks/*.*'))),
+        ('share/' + package_name + '/maps/augsburg_koe/zones', sorted(glob('maps/augsburg_koe/zones/*.*'))),
+        ('share/' + package_name + '/maps/augsburg_koe/zones/chunks', sorted(glob('maps/augsburg_koe/zones/chunks/*.*'))),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
