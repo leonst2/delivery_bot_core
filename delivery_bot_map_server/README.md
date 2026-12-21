@@ -10,7 +10,7 @@ Map server and map tools: own map format, latched /map and the LoadMap service.
 
 `map_server` publishes `/map` (`nav_msgs/OccupancyGrid`, reliable transient-local) and serves `/load_map`
 (`delivery_bot_interfaces/LoadMap`). The `map_path` parameter and the service's `map_path` may name a YAML file, its
-directory, or a map in `maps_dir` by name (`city`, `augsburg`, `augsburg_koe`). If empty, no map is loaded until the service is called;
+directory, or a map in `maps_dir` by name (`city`, `augsburg`, `augsburg_koe`, `augsburg_large`). If empty, no map is loaded until the service is called;
 the heartbeat reports WARN. A failed load returns an error and leaves the previous map published.
 
 ### Chunked maps (delivery_bot_core#73)
@@ -133,3 +133,8 @@ matches the coarse map.
 `maps/augsburg_koe/` is the same section (same bbox, origin and grid) from a newer OSM snapshot (2026-12-21), made in
 delivery_bot_sim with *Tools > City > New Map from GeoJSON* for its scene `AugsburgKoeSim`. The occupancy is identical to
 `maps/augsburg`; the zone layer differs where OSM changed (5 chunks). Map data © OpenStreetMap contributors, ODbL 1.0.
+
+`maps/augsburg_large/` is a larger Augsburg area of about 1482 × 1108 m (OSM snapshot of 2026-12-21, delivery_bot_sim scene
+`Augsburg_largeSim`): 24 × 30 chunks of 50 m at 0.05 m with origin (-750, -600), its own map origin (48.3627 / 10.89751, so its
+coordinates differ from `maps/augsburg`), and `coarse.pgm` at 0.25 m (6000 × 4800). About 1.4 GB uncompressed; git stores the
+images compressed (about 26 MB). Map data © OpenStreetMap contributors, ODbL 1.0.

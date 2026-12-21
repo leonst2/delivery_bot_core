@@ -24,6 +24,11 @@ setup(
         ('share/' + package_name + '/maps/augsburg_koe/chunks', sorted(glob('maps/augsburg_koe/chunks/*.*'))),
         ('share/' + package_name + '/maps/augsburg_koe/zones', sorted(glob('maps/augsburg_koe/zones/*.*'))),
         ('share/' + package_name + '/maps/augsburg_koe/zones/chunks', sorted(glob('maps/augsburg_koe/zones/chunks/*.*'))),
+        # The larger Augsburg area, 1479 x 1102 m (delivery_bot_sim scene Augsburg_largeSim).
+        ('share/' + package_name + '/maps/augsburg_large', sorted(glob('maps/augsburg_large/*.*'))),
+        ('share/' + package_name + '/maps/augsburg_large/chunks', sorted(glob('maps/augsburg_large/chunks/*.*'))),
+        ('share/' + package_name + '/maps/augsburg_large/zones', sorted(glob('maps/augsburg_large/zones/*.*'))),
+        ('share/' + package_name + '/maps/augsburg_large/zones/chunks', sorted(glob('maps/augsburg_large/zones/chunks/*.*'))),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

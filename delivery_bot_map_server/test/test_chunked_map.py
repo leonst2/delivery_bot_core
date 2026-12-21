@@ -10,8 +10,16 @@ from delivery_bot_map_server.chunked_map import chunk_name, ChunkedMap, ChunkTra
 from delivery_bot_map_server.map_data import downsample, MapData, save_map
 
 MAPS = Path(__file__).resolve().parent.parent / 'maps'
-# Maps of the Augsburg section: same grid and spawn points (augsburg_koe is a newer snapshot of the same bbox).
-AUGSBURG_MAPS = [pytest.param(MAPS / name, id=name) for name in ('augsburg', 'augsburg_koe')]
+# The sim's Augsburg maps: folder, chunk grid (rows, cols) and spawn points of the scene (map frame) that lie on sidewalk.
+# augsburg_koe is a newer snapshot of the augsburg section; augsburg_large is the 1.5 x 1.1 km area with its own origin.
+SECTION_SPAWNS = ((-105.5, 54.5), (-212.5, 101.5), (194.5, -41.5))  # CitySim Spawn_Centre, Spawn_West, Spawn_East
+AUGSBURG_MAPS = [
+    pytest.param(MAPS / 'augsburg', 6, 14, SECTION_SPAWNS, id='augsburg'),
+    pytest.param(MAPS / 'augsburg_koe', 6, 14, SECTION_SPAWNS, id='augsburg_koe'),
+    # Augsburg_largeSim Spawn_North, Spawn_NorthWest, Spawn_SouthWest
+    pytest.param(MAPS / 'augsburg_large', 24, 30, ((-20.125, 369.375), (-484.875, 284.625), (-529.875, -179.375)),
+                 id='augsburg_large'),
+]
 
 # A 3 x 4 chunk test map: chunks 4 x 4 cells at 0.5 m (2 m), coarse 1 m (factor 2).
 ROWS, COLS, N, RES, COARSE_RES, ORIGIN = 3, 4, 4, 0.5, 1.0, (-3.0, -1.0)
@@ -196,14 +204,14 @@ def test_tracker_is_deterministic(tmp_path):
     assert runs[0] == runs[1]
 
 
-@pytest.mark.parametrize('folder', AUGSBURG_MAPS)
-def test_augsburg_map_is_consistent(folder):
+@pytest.mark.parametrize('folder, rows, cols, spawns', AUGSBURG_MAPS)
+def test_augsburg_map_is_consistent(folder, rows, cols, spawns):
     if not (folder / 'map.yaml').exists():
         pytest.skip(f'maps/{folder.name} not present')
     chunked = ChunkedMap(folder)
     index = chunked.index
-    assert (index.rows, index.cols, index.cells_per_chunk, chunked.factor) == (6, 14, 1000, 5)
-    assert chunked.coarse.cells.shape == (1200, 2800)
+    assert (index.rows, index.cols, index.cells_per_chunk, chunked.factor) == (rows, cols, 1000, 5)
+    assert chunked.coarse.cells.shape == (rows * 200, cols * 200)
     centre = index.chunk_of(0.0, 0.0)
     chunked.activate(centre)
     window = chunked.window(centre)
@@ -217,8 +225,8 @@ def test_augsburg_map_is_consistent(folder):
 
 
 
-@pytest.mark.parametrize('folder', AUGSBURG_MAPS)
-def test_augsburg_zone_layer_matches_the_map(folder):
+@pytest.mark.parametrize('folder, rows, cols, spawns', AUGSBURG_MAPS)
+def test_augsburg_zone_layer_matches_the_map(folder, rows, cols, spawns):
     """The sim's zone export (delivery_bot_sim#108): same grid, and the scene's spawn points lie on sidewalk."""
     if not (folder / 'map.yaml').exists():
         pytest.skip(f'maps/{folder.name} not present')
@@ -226,7 +234,7 @@ def test_augsburg_zone_layer_matches_the_map(folder):
     assert chunked.index.layers == (ZONES,)
     assert zones.coarse.cells.shape == chunked.coarse.cells.shape
     sidewalk = 3
-    for x, y in ((-105.5, 54.5), (-212.5, 101.5), (194.5, -41.5)):  # CitySim Spawn_Centre, Spawn_West, Spawn_East
+    for x, y in spawns:
         centre = zones.index.chunk_of(x, y)
         zones.activate(centre)
         window = zones.window(centre)
