@@ -9,7 +9,9 @@ import yaml
 from delivery_bot_map_server.chunked_map import chunk_name, ChunkedMap, ChunkTracker, is_chunked, load_index, ZONES
 from delivery_bot_map_server.map_data import downsample, MapData, save_map
 
-AUGSBURG = Path(__file__).resolve().parent.parent / 'maps' / 'augsburg'
+MAPS = Path(__file__).resolve().parent.parent / 'maps'
+# Maps of the Augsburg section: same grid and spawn points (augsburg_koe is a newer snapshot of the same bbox).
+AUGSBURG_MAPS = [pytest.param(MAPS / name, id=name) for name in ('augsburg', 'augsburg_koe')]
 
 # A 3 x 4 chunk test map: chunks 4 x 4 cells at 0.5 m (2 m), coarse 1 m (factor 2).
 ROWS, COLS, N, RES, COARSE_RES, ORIGIN = 3, 4, 4, 0.5, 1.0, (-3.0, -1.0)
@@ -194,9 +196,11 @@ def test_tracker_is_deterministic(tmp_path):
     assert runs[0] == runs[1]
 
 
-@pytest.mark.skipif(not (AUGSBURG / 'map.yaml').exists(), reason='maps/augsburg not present')
-def test_augsburg_map_is_consistent():
-    chunked = ChunkedMap(AUGSBURG)
+@pytest.mark.parametrize('folder', AUGSBURG_MAPS)
+def test_augsburg_map_is_consistent(folder):
+    if not (folder / 'map.yaml').exists():
+        pytest.skip(f'maps/{folder.name} not present')
+    chunked = ChunkedMap(folder)
     index = chunked.index
     assert (index.rows, index.cols, index.cells_per_chunk, chunked.factor) == (6, 14, 1000, 5)
     assert chunked.coarse.cells.shape == (1200, 2800)
@@ -213,9 +217,12 @@ def test_augsburg_map_is_consistent():
 
 
 
-def test_augsburg_zone_layer_matches_the_map():
+@pytest.mark.parametrize('folder', AUGSBURG_MAPS)
+def test_augsburg_zone_layer_matches_the_map(folder):
     """The sim's zone export (delivery_bot_sim#108): same grid, and the scene's spawn points lie on sidewalk."""
-    chunked, zones = ChunkedMap(AUGSBURG), ChunkedMap(AUGSBURG, ZONES)
+    if not (folder / 'map.yaml').exists():
+        pytest.skip(f'maps/{folder.name} not present')
+    chunked, zones = ChunkedMap(folder), ChunkedMap(folder, ZONES)
     assert chunked.index.layers == (ZONES,)
     assert zones.coarse.cells.shape == chunked.coarse.cells.shape
     sidewalk = 3

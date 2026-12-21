@@ -10,7 +10,7 @@ Map server and map tools: own map format, latched /map and the LoadMap service.
 
 `map_server` publishes `/map` (`nav_msgs/OccupancyGrid`, reliable transient-local) and serves `/load_map`
 (`delivery_bot_interfaces/LoadMap`). The `map_path` parameter and the service's `map_path` may name a YAML file, its
-directory, or a map in `maps_dir` by name (`city`, `augsburg`). If empty, no map is loaded until the service is called;
+directory, or a map in `maps_dir` by name (`city`, `augsburg`, `augsburg_koe`). If empty, no map is loaded until the service is called;
 the heartbeat reports WARN. A failed load returns an error and leaves the previous map published.
 
 ### Chunked maps (delivery_bot_core#73)
@@ -129,3 +129,7 @@ with *Tools > City > Export Occupancy Map* in chunked mode: 6 × 14 chunks of 50
 (-350, -150)), and `coarse.pgm` at 0.25 m (2800 × 1200). Map data © OpenStreetMap contributors, ODbL 1.0. Don't edit
 it by hand: re-import and export in Unity and replace the folder. `test_chunked_map.py` checks that every chunk
 matches the coarse map.
+
+`maps/augsburg_koe/` is the same section (same bbox, origin and grid) from a newer OSM snapshot (2026-12-21), made in
+delivery_bot_sim with *Tools > City > New Map from GeoJSON* for its scene `AugsburgKoeSim`. The occupancy is identical to
+`maps/augsburg`; the zone layer differs where OSM changed (5 chunks). Map data © OpenStreetMap contributors, ODbL 1.0.
