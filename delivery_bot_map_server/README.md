@@ -134,7 +134,7 @@ matches the coarse map.
 delivery_bot_sim with *Tools > City > New Map from GeoJSON* for its scene `AugsburgKoeSim`. The occupancy is identical to
 `maps/augsburg`; the zone layer differs where OSM changed (5 chunks). Map data © OpenStreetMap contributors, ODbL 1.0.
 
-`maps/augsburg_large/` is a larger Augsburg area of about 1479 × 1102 m (OSM snapshot of 2026-12-21, delivery_bot_sim scene
+`maps/augsburg_large/` is a larger Augsburg area of about 1482 × 1108 m (OSM snapshot of 2026-12-21, delivery_bot_sim scene
 `Augsburg_largeSim`): 24 × 30 chunks of 50 m at 0.05 m with origin (-750, -600), its own map origin (48.3627 / 10.89751, so its
 coordinates differ from `maps/augsburg`), and `coarse.pgm` at 0.25 m (6000 × 4800). About 1.4 GB uncompressed; git stores the
 images compressed (about 26 MB). Map data © OpenStreetMap contributors, ODbL 1.0.
