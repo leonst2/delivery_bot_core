@@ -12,7 +12,8 @@ from delivery_bot_map_server.map_data import downsample, MapData, save_map
 MAPS = Path(__file__).resolve().parent.parent / 'maps'
 # The sim's Augsburg maps: folder, chunk grid (rows, cols) and spawn points of the scene (map frame) that lie on
 # sidewalk.
-# augsburg_koe is a newer snapshot of the augsburg section; augsburg_large is the 1.5 x 1.1 km area with its own origin.
+# augsburg_koe is a newer snapshot of the augsburg section; augsburg_large is the 1.5 x 1.1 km area with its own origin;
+# augsburg_oldtown is the old town as a polygon area (821 of 36 x 40 chunks).
 SECTION_SPAWNS = ((-105.5, 54.5), (-212.5, 101.5), (194.5, -41.5))  # CitySim Spawn_Centre, Spawn_West, Spawn_East
 AUGSBURG_MAPS = [
     pytest.param(MAPS / 'augsburg', 6, 14, SECTION_SPAWNS, id='augsburg'),
@@ -20,6 +21,10 @@ AUGSBURG_MAPS = [
     # Augsburg_largeSim Spawn_North, Spawn_NorthWest, Spawn_SouthWest
     pytest.param(MAPS / 'augsburg_large', 24, 30, ((-20.125, 369.375), (-484.875, 284.625), (-529.875, -179.375)),
                  id='augsburg_large'),
+    # augsburg_oldtown: a polygon area, so only the chunks wholly inside the polygon have files.
+    # Augsburg_oldtownSim Spawn_Centre, Spawn_FarWest, Spawn_NorthEast
+    pytest.param(MAPS / 'augsburg_oldtown', 36, 40, ((179.80, -282.43), (-786.0, 518.0), (470.0, 368.0)),
+                 id='augsburg_oldtown'),
 ]
 
 # A 3 x 4 chunk test map: chunks 4 x 4 cells at 0.5 m (2 m), coarse 1 m (factor 2).
