@@ -420,6 +420,49 @@ TEST(RouteGuide, ABlockedDiskClosesTheRouteCells)
   EXPECT_TRUE(dbp::route_2d(*map, {2.0, 5.0}, {18.0, 5.0}, 0.32, 1.0, {{{18.0, 5.0}, 1.0}}).points.empty());
 }
 
+// The node keeps one workspace for every route (route_2d's scratch memory): each route must be the one a fresh
+// workspace gives, whatever the routes before it blocked or reached, and leave every distance unreached.
+TEST(RouteGuide, AKeptWorkspaceGivesTheRoutesOfAFreshOne)  // NOLINT(readability-function-cognitive-complexity)
+{
+  // 20 x 10 m: a wall with a gap across the middle and soft costs in a fixed pattern.
+  dbc::Grid grid(80, 40, 0.25, 0.0, 0.0, std::int8_t{0});
+  for (int y = 0; y < grid.height(); ++y) {
+    for (int x = 0; x < grid.width(); ++x) {
+      grid.set(x, y, static_cast<std::int8_t>((3 * x + 7 * y) % 40));
+    }
+    if (y < 24 || y > 30) {
+      grid.set(40, y, 100);
+    }
+  }
+  const auto map = checker(grid);
+  dbp::RouteWorkspace workspace;
+  struct Query
+  {
+    Eigen::Vector2d start;
+    Eigen::Vector2d goal;
+    std::vector<dbp::BlockedDisk> blocked;
+  };
+  const std::vector<Query> queries{
+    {{2.0, 5.0}, {18.0, 5.0}, {}},
+    {{2.0, 5.0}, {18.0, 5.0}, {{{10.0, 5.0}, 2.0}}},
+    {{18.0, 5.0}, {2.0, 5.0}, {{{1.1, 5.0}, 1.0}}},
+    {{2.0, 5.0}, {18.0, 5.0}, {{{18.0, 5.0}, 1.0}}},  // no route
+    {{2.0, 5.0}, {18.0, 5.0}, {}},
+  };
+  for (int pass = 0; pass < 2; ++pass) {
+    for (std::size_t q = 0; q < queries.size(); ++q) {
+      const Query & query = queries[q];
+      const dbp::Route2D fresh = dbp::route_2d(*map, query.start, query.goal, 0.32, 1.0, query.blocked);
+      const dbp::Route2D kept = dbp::route_2d(*map, query.start, query.goal, 0.32, 1.0, query.blocked, &workspace);
+      EXPECT_EQ(kept.points, fresh.points) << "pass " << pass << ", query " << q;
+      EXPECT_TRUE(workspace.touched.empty());
+      EXPECT_EQ(
+        std::count(workspace.distances.begin(), workspace.distances.end(), std::numeric_limits<std::uint32_t>::max()),
+        static_cast<std::ptrdiff_t>(workspace.distances.size()));
+    }
+  }
+}
+
 TEST(RouteGuide, BlockedDisksAreKeptPerGoal)
 {
   dbp::RouteBlocks blocks;
