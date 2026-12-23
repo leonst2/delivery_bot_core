@@ -26,10 +26,12 @@ setup(
         # Chunked maps (delivery_bot_core#73): index, coarse map and 50 m chunks, each with its zone layer.
         # augsburg: the Augsburg section; augsburg_koe: the same section from a newer snapshot (delivery_bot_sim:
         # Tools > City > New Map from GeoJSON); augsburg_large: the larger area, 1482 x 1108 m (scene
-        # Augsburg_largeSim).
+        # Augsburg_largeSim); augsburg_oldtown: the old town as a polygon area, only the 50 m chunks that lie wholly
+        # inside the polygon (821 of the 36 x 40 grid; scene Augsburg_oldtownSim).
         *chunked_map('augsburg'),
         *chunked_map('augsburg_koe'),
         *chunked_map('augsburg_large'),
+        *chunked_map('augsburg_oldtown'),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
