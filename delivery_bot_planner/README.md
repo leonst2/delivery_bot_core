@@ -86,7 +86,12 @@ Hybrid-A* over (x, y, heading bin, driving direction):
   cells cover every fine one, so a route found there is also free on the window. The coarse map's collision checker
   is built once per coarse map (with the costs), its distance field capped at a little more than any check reads; a
   plan recomputes the distances only within that cap around the window (`coarse_route.hpp`). Building it per plan
-  took over a second on the 6000 × 4800 cells of `augsburg_large`, so every plan there timed out.
+  took over a second on the 6000 × 4800 cells of `augsburg_large`, so every plan there timed out. The route guide
+  reads the overlay through a `RouteMap`, which holds only the recomputed cells and reads the rest from the coarse
+  checker, and the route search keeps its per-cell scratch memory (`RouteWorkspace`) between plans and resets only
+  the cells it reached. Copying the overlaid checker and a fresh distance per cell cost about 0.3 s each per plan on
+  the 8000 × 7200 cells of `augsburg_oldtown`, and under load a plan missed the 1 s limit; now a re-plan there takes
+  about 0.2 s, in proportion to the window and the route. The failure log line gives the overlay and total time.
 - **Route guide (delivery_bot_core#65):** the coarse map only gives a 2D route; Hybrid A* runs only in the window.
   A kinematic search over the whole coarse map got trapped by hard zones far from the robot (2 m sidewalks, jogs at
   side-street mouths) that the 2D heuristic doesn't see: 24 s for a 334 m Augsburg route, timeouts for longer ones.
