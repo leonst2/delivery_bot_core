@@ -23,6 +23,7 @@
 
 #include "delivery_bot_collision/collision_checker.hpp"
 #include "delivery_bot_geometry/se2.hpp"
+#include "delivery_bot_planner/coarse_route.hpp"
 #include "delivery_bot_planner/hybrid_astar.hpp"
 
 namespace delivery_bot_planner
@@ -77,16 +78,26 @@ struct Route2D
   [[nodiscard]] double length() const;
 };
 
-/// The cheapest 8-connected route on the checker's grid from `start` to `goal` (centroid positions). Cells closer to
+/// Scratch memory of route_2d, kept between calls (the planner node holds one): a distance per coarse cell, all
+/// unreached between calls, and the cells a call changed, which it resets before it returns. A fresh distance per cell
+/// would cost more than the search on a large coarse map (about 0.3 s for 8000 x 7200 cells). One route at a time.
+struct RouteWorkspace
+{
+  std::vector<std::uint32_t> distances;
+  std::vector<std::size_t> touched;
+};
+
+/// The cheapest 8-connected route on the map's grid from `start` to `goal` (centroid positions). Cells closer to
 /// an obstacle than `clearance` minus half a cell diagonal are blocked, as in DistanceHeuristic; a step costs its
 /// length times (1 + cost_weight × mean cell cost / 100), so the route keeps to the middle of inflated corridors.
 /// Cells in a `blocked` disk are closed too (the start's cell stays open). Deterministic: A* with Dial's buckets on
 /// integer costs (an octile heuristic) and fixed neighbour order, and the descent from the start takes the first
-/// cheapest neighbour. Only the cells a search needs are touched besides one distance per cell: on a large coarse map
-/// it stays well inside a plan's time limit.
+/// cheapest neighbour. With a `workspace` only the cells the search reaches are touched, so on a large coarse map it
+/// stays well inside a plan's time limit; without one it allocates a distance per cell. The route doesn't depend on
+/// the workspace.
 Route2D route_2d(
-  const delivery_bot_collision::CollisionChecker & checker, const Eigen::Vector2d & start, const Eigen::Vector2d & goal,
-  double clearance, double cost_weight, const std::vector<BlockedDisk> & blocked = {});
+  const RouteMap & map, const Eigen::Vector2d & start, const Eigen::Vector2d & goal, double clearance,
+  double cost_weight, const std::vector<BlockedDisk> & blocked = {}, RouteWorkspace * workspace = nullptr);
 
 /// The robot poses along a centroid route: heading = route direction over `heading_window`, base_link placed so that
 /// the footprint centroid (`centre`, in base_link) lies on the route.
@@ -118,11 +129,11 @@ struct GuidedPlan
 /// blocked near the start or the goal (within the radius of either). `blocked` are the disks blocked before (the
 /// node's, per goal); if they close every route, it plans once more without them (`dropped_kept`). kinematic.expanded
 /// sums all fine searches. kNoPath if the route doesn't exist, has no usable subgoal or every attempt of the last
-/// route fails.
+/// route fails. `workspace` goes to route_2d.
 GuidedPlan plan_guided(
-  HybridAStar & fine, const delivery_bot_collision::CollisionChecker & route_map,
-  const delivery_bot_geometry::Pose2 & start, const delivery_bot_geometry::Pose2 & goal,
-  const RouteGuideParams & params, const PlanLimits & limits = {}, const std::vector<BlockedDisk> & blocked = {});
+  HybridAStar & fine, const RouteMap & route_map, const delivery_bot_geometry::Pose2 & start,
+  const delivery_bot_geometry::Pose2 & goal, const RouteGuideParams & params, const PlanLimits & limits = {},
+  const std::vector<BlockedDisk> & blocked = {}, RouteWorkspace * workspace = nullptr);
 
 }  // namespace delivery_bot_planner
 

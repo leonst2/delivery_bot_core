@@ -58,16 +58,36 @@ constexpr std::size_t kNone = std::numeric_limits<std::size_t>::max();
 class RouteField
 {
 public:
-  RouteField(const dbc::Grid & grid, const dbc::DistanceField & field, double clearance, double weight)
-  : grid_(grid),
-    field_(field),
-    width_(grid.width()),
-    height_(grid.height()),
+  RouteField(const RouteMap & map, double clearance, double weight, RouteWorkspace & workspace)
+  : grid_(map.geometry()),
+    map_(map),
+    width_(grid_.width()),
+    height_(grid_.height()),
     weight_(std::max(weight, 0.0)),
     // As DistanceHeuristic: a cell is open if the centroid can be somewhere in it.
-    min_free_(clearance - grid.resolution() * std::sqrt(2.0) / 2.0)
+    min_free_(clearance - grid_.resolution() * std::sqrt(2.0) / 2.0),
+    dist_(workspace.distances),
+    touched_(workspace.touched)
   {
-    dist_.assign(static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_), kUnreached);
+    const std::size_t cells = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
+    if (dist_.size() != cells) {
+      dist_.assign(cells, kUnreached);  // a new grid size: once per coarse map
+    }
+    touched_.clear();
+  }
+
+  RouteField(const RouteField &) = delete;
+  RouteField & operator=(const RouteField &) = delete;
+  RouteField(RouteField &&) = delete;
+  RouteField & operator=(RouteField &&) = delete;
+
+  /// Leaves every distance unreached again, for the next route.
+  ~RouteField()
+  {
+    for (const std::size_t index : touched_) {
+      dist_[index] = kUnreached;
+    }
+    touched_.clear();
   }
 
   /// Closes every cell whose centre lies in the disk.
@@ -79,7 +99,7 @@ public:
     for (int y = std::max(lo.y, 0); y <= std::min(hi.y, height_ - 1); ++y) {
       for (int x = std::max(lo.x, 0); x <= std::min(hi.x, width_ - 1); ++x) {
         if ((grid_.cell_center(x, y) - disk.centre).squaredNorm() <= r * r) {
-          dist_[grid_.index(x, y)] = kBlocked;
+          set(grid_.index(x, y), kBlocked);
         }
       }
     }
@@ -91,12 +111,12 @@ public:
   {
     start_ = start;
     if (dist_[start] == kBlocked) {
-      dist_[start] = kUnreached;
+      dist_[start] = kUnreached;  // stays in touched_
     }
     // A step raises the key (distance + heuristic) by its cost plus at most its base: at most two diagonal steps.
     const std::size_t count = 2 * static_cast<std::size_t>(step(kDiagonal, 100, 100)) + 1;
     std::vector<std::vector<std::size_t>> buckets(count);
-    dist_[goal] = 0;
+    set(goal, 0);
     const std::uint64_t first = heuristic(goal);
     buckets[first % count].push_back(goal);
     std::size_t pending = 1;
@@ -120,7 +140,7 @@ public:
           }
           const std::uint32_t nd = d + step(nb.base, cost(index), cost(n));
           if (nd < dist_[n]) {
-            dist_[n] = nd;
+            set(n, nd);
             buckets[(std::uint64_t{nd} + heuristic(n)) % count].push_back(n);
             ++pending;
           }
@@ -152,13 +172,21 @@ public:
 private:
   static constexpr std::uint32_t kBlocked = kUnreached - 1;
 
+  void set(std::size_t index, std::uint32_t value)
+  {
+    if (dist_[index] == kUnreached) {
+      touched_.push_back(index);
+    }
+    dist_[index] = value;
+  }
+
   [[nodiscard]] bool open(std::size_t index) const
   {
     const std::uint32_t d = dist_[index];
-    return d != kBlocked && (index == start_ || d != kUnreached || field_.data()[index] >= min_free_);
+    return d != kBlocked && (index == start_ || d != kUnreached || map_.distance(index) >= min_free_);
   }
 
-  [[nodiscard]] int cost(std::size_t index) const { return std::clamp(static_cast<int>(grid_.data()[index]), 0, 100); }
+  [[nodiscard]] int cost(std::size_t index) const { return std::clamp(static_cast<int>(map_.cost(index)), 0, 100); }
 
   // The octile distance to the start's cell, in step cost units.
   [[nodiscard]] std::uint64_t heuristic(std::size_t index) const
@@ -183,14 +211,15 @@ private:
 
   [[nodiscard]] std::uint32_t step(double base, int a, int b) const { return step_cost(base, a, b, weight_); }
 
-  const dbc::Grid & grid_;
-  const dbc::DistanceField & field_;
+  const dbc::Grid & grid_;  // geometry only
+  const RouteMap & map_;
   int width_;
   int height_;
   double weight_;
   double min_free_;
   std::size_t start_{0};
-  std::vector<std::uint32_t> dist_;  // kUnreached, kBlocked or the distance to the goal found so far
+  std::vector<std::uint32_t> & dist_;   // kUnreached, kBlocked or the distance to the goal found so far
+  std::vector<std::size_t> & touched_;  // every cell of dist_ that is no longer kUnreached
 };
 
 }  // namespace
@@ -229,10 +258,10 @@ double Route2D::length() const
 }
 
 Route2D route_2d(
-  const dbc::CollisionChecker & checker, const Eigen::Vector2d & start, const Eigen::Vector2d & goal, double clearance,
-  double cost_weight, const std::vector<BlockedDisk> & blocked)
+  const RouteMap & map, const Eigen::Vector2d & start, const Eigen::Vector2d & goal, double clearance,
+  double cost_weight, const std::vector<BlockedDisk> & blocked, RouteWorkspace * workspace)
 {
-  const dbc::Grid & grid = checker.grid();
+  const dbc::Grid & grid = map.geometry();
   const dbc::CellIndex s = grid.world_to_cell(start.x(), start.y());
   const dbc::CellIndex g = grid.world_to_cell(goal.x(), goal.y());
   Route2D route;
@@ -241,7 +270,8 @@ Route2D route_2d(
   }
   const std::size_t start_index = grid.index(s.x, s.y);
   const std::size_t goal_index = grid.index(g.x, g.y);
-  RouteField field(grid, checker.distance_field(), clearance, cost_weight);
+  RouteWorkspace local;
+  RouteField field(map, clearance, cost_weight, workspace != nullptr ? *workspace : local);
   for (const BlockedDisk & disk : blocked) {
     field.block(disk);
   }
@@ -361,9 +391,9 @@ std::size_t first_closed(
 // if every attempt failed, to the farthest route point that a failed search came closest to (one point further on), or
 // for a search that expanded nothing, where its heuristic is closed.
 GuidedPlan guide_once(
-  HybridAStar & fine, const dbc::CollisionChecker & route_map, const dbg::Pose2 & start, const dbg::Pose2 & goal,
-  const RouteGuideParams & params, const PlanLimits & limits, const std::vector<BlockedDisk> & blocked, bool & routed,
-  std::optional<Eigen::Vector2d> & block_at)
+  HybridAStar & fine, const RouteMap & route_map, const dbg::Pose2 & start, const dbg::Pose2 & goal,
+  const RouteGuideParams & params, const PlanLimits & limits, const std::vector<BlockedDisk> & blocked,
+  RouteWorkspace * workspace, bool & routed, std::optional<Eigen::Vector2d> & block_at)
 {
   GuidedPlan out;
   out.kinematic.error = PlanError::kNoPath;
@@ -372,7 +402,7 @@ GuidedPlan guide_once(
   const Eigen::Vector2d & centre = fine.footprint_centre();
   const Route2D route = route_2d(
     route_map, start.transform(centre), goal.transform(centre), route_map.footprint().inscribed_radius(),
-    fine.params().cost_weight, blocked);
+    fine.params().cost_weight, blocked, workspace);
   if (route.points.size() < 2) {
     return out;
   }
@@ -455,14 +485,15 @@ std::optional<PlanError> stopped(const PlanLimits & limits)
 }  // namespace
 
 GuidedPlan plan_guided(
-  HybridAStar & fine, const dbc::CollisionChecker & route_map, const dbg::Pose2 & start, const dbg::Pose2 & goal,
-  const RouteGuideParams & params, const PlanLimits & limits, const std::vector<BlockedDisk> & blocked)
+  HybridAStar & fine, const RouteMap & route_map, const dbg::Pose2 & start, const dbg::Pose2 & goal,
+  const RouteGuideParams & params, const PlanLimits & limits, const std::vector<BlockedDisk> & blocked,
+  RouteWorkspace * workspace)
 {
   const Eigen::Vector2d & centre = fine.footprint_centre();
   const Eigen::Vector2d start_centre = start.transform(centre);
   const Eigen::Vector2d goal_centre = goal.transform(centre);
   // A disk smaller than a cell diagonal closes at most a cell or two: the next route just passes next to it.
-  const double radius = std::max(params.block_radius, route_map.grid().resolution() * std::sqrt(2.0));
+  const double radius = std::max(params.block_radius, route_map.geometry().resolution() * std::sqrt(2.0));
   std::vector<BlockedDisk> all = blocked;
   std::vector<BlockedDisk> added;
   bool dropped_kept = false;
@@ -471,7 +502,7 @@ GuidedPlan plan_guided(
   for (int reroute = 0;;) {
     bool routed = false;
     std::optional<Eigen::Vector2d> block_at;
-    GuidedPlan out = guide_once(fine, route_map, start, goal, params, limits, all, routed, block_at);
+    GuidedPlan out = guide_once(fine, route_map, start, goal, params, limits, all, workspace, routed, block_at);
     if (!routed && reroute == 0 && !dropped_kept && !all.empty()) {
       // The kept disks close every route (passages they closed may be all that is left): once more without them.
       all.clear();
