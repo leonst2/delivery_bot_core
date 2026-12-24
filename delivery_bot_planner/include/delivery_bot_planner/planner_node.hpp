@@ -161,6 +161,8 @@ private:
   RouteBlocks route_blocks_;
 
   std::mutex plan_mutex_;  // one search at a time
+  // route_2d's scratch memory, sized to the coarse map once; used only under plan_mutex_ (by the const search()).
+  mutable RouteWorkspace route_workspace_;
 };
 
 }  // namespace delivery_bot_planner

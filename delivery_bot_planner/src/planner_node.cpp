@@ -611,10 +611,10 @@ PlanResult PlannerNode::search(
       get_logger(), "PlanPath: the costmap window doesn't nest in the coarse map; searching the coarse map alone");
   }
   const auto t0 = std::chrono::steady_clock::now();
-  auto checker = std::make_shared<const dbc::CollisionChecker>(overlay_checker(
-    *snap.coarse, fine,
-    coarse_distance_cap(snap.coarse->footprint(), snap.coarse->params(), snap.coarse->grid().resolution())));
+  const double cap =
+    coarse_distance_cap(snap.coarse->footprint(), snap.coarse->params(), snap.coarse->grid().resolution());
   if (!route_params_.enabled) {
+    auto checker = std::make_shared<const dbc::CollisionChecker>(overlay_checker(*snap.coarse, fine, cap));
     auto coarse = std::make_shared<HybridAStar>(checker, planner_params_);
     used = coarse;
     RCLCPP_INFO(
@@ -622,9 +622,12 @@ PlanResult PlannerNode::search(
       fine.height());
     return coarse->plan(start, target, limits);
   }
-  // The coarse map gives only a 2D route; Hybrid A* runs in the window, to a subgoal on that route.
+  // The coarse map gives only a 2D route; Hybrid A* runs in the window, to a subgoal on that route. The route map
+  // holds only the cells the window changes, and the route search reuses its workspace (one search at a time).
+  const RouteMap route_map(*snap.coarse, fine, cap);
   const double overlay_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-  GuidedPlan guided = plan_guided(*snap.planner, *checker, start, target, route_params_, limits, snap.blocked);
+  GuidedPlan guided =
+    plan_guided(*snap.planner, route_map, start, target, route_params_, limits, snap.blocked, &route_workspace_);
   if (guided.route_in_window && in_window) {
     return std::move(*in_window);  // the route never leaves the window, where the search found no path
   }
@@ -650,8 +653,11 @@ PlanResult PlannerNode::search(
       route_length(guided.kinematic.path.end(), guided.route));
   } else {
     RCLCPP_INFO(
-      get_logger(), "PlanPath: route guide on the coarse map: no path (%zu fine search(es), error %d)", guided.attempts,
-      static_cast<int>(guided.kinematic.error));
+      get_logger(),
+      "PlanPath: route guide on the coarse map (overlay %.0f ms): no path (%zu fine search(es), error %d) after %.0f "
+      "ms",
+      overlay_ms, guided.attempts, static_cast<int>(guided.kinematic.error),
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
   }
   route = std::move(guided.route);
   return std::move(guided.kinematic);

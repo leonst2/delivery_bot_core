@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -80,6 +81,30 @@ std::optional<dbc::Grid> load_coarse(const std::string & path, double origin_x, 
 
 // The Augsburg coarse map: 2800 x 1200 cells at 0.25 m, origin (-350, -150).
 std::optional<dbc::Grid> augsburg_coarse() { return load_coarse(AUGSBURG_COARSE_PGM, -350.0, -150.0); }
+
+// A window of 0.05 m chunks (1000 x 1000 cells, 50 m) of a chunked map whose chunk (r, c) has its origin at
+// (origin_x + 50 c, origin_y + 50 r): rows [row, row + n), cols [col, col + n). nullopt if a chunk is missing.
+std::optional<dbc::Grid> load_window(
+  const std::string & dir, double origin_x, double origin_y, int row, int col, int n, bool raw = false)
+{
+  dbc::Grid grid(1000 * n, 1000 * n, 0.05, origin_x + 50.0 * col, origin_y + 50.0 * row, std::int8_t{-1});
+  for (int r = 0; r < n; ++r) {
+    for (int c = 0; c < n; ++c) {
+      std::array<char, 32> name{};
+      std::snprintf(name.data(), name.size(), "/r%02d_c%02d.pgm", row + r, col + c);
+      const auto chunk = load_coarse(dir + name.data(), 0.0, 0.0, raw);
+      if (!chunk || chunk->width() != 1000 || chunk->height() != 1000) {
+        return std::nullopt;
+      }
+      for (int y = 0; y < 1000; ++y) {
+        for (int x = 0; x < 1000; ++x) {
+          grid.set(1000 * c + x, 1000 * r + y, chunk->at(x, y));
+        }
+      }
+    }
+  }
+  return grid;
+}
 
 dbc::CheckerParams lethal_only()
 {
@@ -198,14 +223,22 @@ TEST(CoarseRoute, OverlayCheckerHasTheCappedDistancesOfTheOverlay)  // NOLINT(re
       const dbc::CollisionChecker out = overlay_checker(coarse, fine, cap);
       EXPECT_EQ(out.grid().data(), expected.data()) << "window at " << ox << ", " << oy;
       EXPECT_EQ(capped_mismatches(out, expected, cap), 0) << "window at " << ox << ", " << oy;
+      // The route map reads the same costs and distances without a copy of the coarse map.
+      const delivery_bot_planner::RouteMap route_map(coarse, fine, cap);
+      int differ = 0;
+      for (std::size_t i = 0; i < expected.data().size(); ++i) {
+        differ +=
+          route_map.cost(i) == out.grid().data()[i] && route_map.distance(i) == out.distance_field().data()[i] ? 0 : 1;
+      }
+      EXPECT_EQ(differ, 0) << "window at " << ox << ", " << oy;
     }
   }
 }
 
 // The run that timed out on augsburg_large (6000 x 4800 coarse cells): a 1.1 km goal from the north to the east. Every
 // plan used to build the overlaid coarse checker anew, over a second for the distance field alone, so no plan fit the
-// executive's 1 s limit. With the checker built once, the overlay and the guided plan have to fit it (not asserted in
-// CI, where shared runners are too slow to time; see test_benchmark.cpp).
+// executive's 1 s limit. With the checker built once, the route map and the guided plan have to fit it (not asserted
+// in CI, where shared runners are too slow to time; see test_benchmark.cpp).
 TEST(CoarseRoute, GuidedPlanOnAugsburgLargeFitsTheTimeLimit)
 {
   const std::string dir = AUGSBURG_LARGE_MAP_DIR;
@@ -240,16 +273,85 @@ TEST(CoarseRoute, GuidedPlanOnAugsburgLargeFitsTheTimeLimit)
   if (ci == nullptr) {
     limits.deadline = s0 + std::chrono::seconds(1);
   }
-  const dbc::CollisionChecker route_map = overlay_checker(coarse, window->grid(), cap);
+  const delivery_bot_planner::RouteMap route_map(coarse, window->grid(), cap);
   const double overlay_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
   const delivery_bot_planner::GuidedPlan plan =
     delivery_bot_planner::plan_guided(fine, route_map, start, goal, delivery_bot_planner::RouteGuideParams{}, limits);
   const double total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
   std::printf(
-    "overlay checker %.0f ms, with the guided plan %.0f ms: error %d, %zu fine search(es)\n", overlay_ms, total_ms,
+    "route map %.0f ms, with the guided plan %.0f ms: error %d, %zu fine search(es)\n", overlay_ms, total_ms,
     static_cast<int>(plan.kinematic.error), plan.attempts);
   EXPECT_EQ(plan.kinematic.error, PlanError::kNone);
   EXPECT_FALSE(plan.route.empty());
+}
+
+// The run that timed out on augsburg_oldtown (8000 x 7200 coarse cells): a 1.35 km goal from the north-west to the
+// south-east. Copying the overlaid coarse checker and a fresh route distance per cell took about 0.3 s each per plan,
+// and under load the plan missed the executive's 1 s limit. With the route map and the kept workspace a plan costs
+// in proportion to the window and the route: a re-plan has to fit a quarter of the limit (not asserted in CI).
+TEST(CoarseRoute, GuidedPlanOnAugsburgOldtownFitsTheTimeLimit)
+{
+  const std::string dir = AUGSBURG_OLDTOWN_MAP_DIR;
+  const auto map = load_coarse(dir + "/coarse.pgm", -1000.0, -900.0);
+  const auto zones = load_coarse(dir + "/zones/coarse.pgm", -1000.0, -900.0, true);
+  if (!map || !zones) {
+    GTEST_SKIP() << "augsburg_oldtown coarse map not found in " << dir;
+  }
+  delivery_bot_costmap::CostmapParams costmap;  // common.yaml
+  costmap.zone_clearance.cost = 90;
+  costmap.zone_clearance.full_distance = 0.5;
+  costmap.zone_clearance.radius = 0.7;
+  dbc::CheckerParams params;
+  params.rule.occupied_threshold = 100;
+  const dbc::Footprint footprint = dbc::FootprintParams{}.make();
+  const auto t0 = std::chrono::steady_clock::now();
+  const double cap = coarse_distance_cap(footprint, params, map->resolution());
+  const dbc::CollisionChecker coarse = coarse_checker(coarse_costs(*map, costmap, &*zones), footprint, params, cap);
+  std::printf(
+    "coarse costs and checker (once per map): %.0f ms\n",
+    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+
+  // The costmap window of the failed run: chunks r26..r28 x c11..c13, 150 m at 0.05 m from (-450, 400), with the
+  // static costs the costmap computes for /map.
+  const auto fine_map = load_window(dir + "/chunks", -1000.0, -900.0, 26, 11, 3);
+  const auto fine_zones = load_window(dir + "/zones/chunks", -1000.0, -900.0, 26, 11, 3, true);
+  if (!fine_map || !fine_zones) {
+    GTEST_FAIL() << "augsburg_oldtown chunks r26..r28 x c11..c13 missing in " << dir;
+  }
+  const auto window = std::make_shared<const dbc::CollisionChecker>(
+    delivery_bot_planner::coarse_costs(*fine_map, costmap, &*fine_zones), footprint, params);
+  delivery_bot_planner::HybridAStar fine(window);
+  const dbg::Pose2 start{-372.1, 497.8, 0.1047};  // the robot's pose in the failed run
+  const dbg::Pose2 goal{659.2, -394.3, 2.43};
+  // As the node plans: the route map holds only the window's patch, and the route search keeps its workspace.
+  delivery_bot_planner::RouteWorkspace workspace;
+  const Eigen::Vector2d centre = fine.footprint_centre();
+  delivery_bot_planner::Route2D route;
+  for (int run = 0; run < 3; ++run) {  // the first run sizes the workspace, as the node's first plan on a map does
+    const auto s0 = std::chrono::steady_clock::now();
+    delivery_bot_planner::PlanLimits limits;
+    const char * ci = std::getenv("CI");  // NOLINT(concurrency-mt-unsafe): read once, no thread changes the environment
+    if (ci == nullptr && run > 0) {
+      limits.deadline = s0 + std::chrono::milliseconds(250);  // a quarter of the executive's limit
+    }
+    const delivery_bot_planner::RouteMap route_map(coarse, window->grid(), cap);
+    const double overlay_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+    const auto r0 = std::chrono::steady_clock::now();
+    route = delivery_bot_planner::route_2d(
+      route_map, start.transform(centre), goal.transform(centre), route_map.footprint().inscribed_radius(),
+      fine.params().cost_weight, {}, &workspace);
+    const double route_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count();
+    const delivery_bot_planner::GuidedPlan plan = delivery_bot_planner::plan_guided(
+      fine, route_map, start, goal, delivery_bot_planner::RouteGuideParams{}, limits, {}, &workspace);
+    const double total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+    std::printf(
+      "run %d: route map %.0f ms, route_2d alone %.0f ms (%.0f m), all with the guided plan %.0f ms: error %d, %zu "
+      "fine search(es)\n",
+      run, overlay_ms, route_ms, route.length(), total_ms, static_cast<int>(plan.kinematic.error), plan.attempts);
+    EXPECT_EQ(plan.kinematic.error, PlanError::kNone);
+    EXPECT_FALSE(plan.route.empty());
+  }
+  EXPECT_FALSE(route.points.empty());
 }
 
 // Long routes across the Augsburg section from the map origin, on the coarse costs with a free fine window around
